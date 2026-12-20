@@ -31,14 +31,8 @@ function Invoke-DocsCommand {
 
 switch ($Action) {
     'UpgradeNpmAgents' {
-        $npmCommand = (Get-Command npm -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        $npm = Get-NpmGlobalExecutionContext -NpmCommandPath $npmCommand
-        $piNpmCommand = Get-PiOwnedNpmCommandPath
-        if (-not (Test-Path -LiteralPath $piNpmCommand -PathType Leaf)) {
-            throw "owned Scoop npm is unavailable: $piNpmCommand"
-        }
-        $piNpm = Get-PiOwnedNpmContext -NpmContext `
-            (Get-NpmGlobalExecutionContext -NpmCommandPath $piNpmCommand)
+        $npm = Get-NpmGlobalExecutionContext
+        $piNpm = Get-PiOwnedNpmContext -NpmContext $npm
         $piResult = Invoke-PiCodingAgentPackageCommand -NpmContext $piNpm -Action Update `
             -ManagedMachine $policy.ManagedMachine -AllowPublicFallback $policy.AllowPublicFallback `
             -TimeoutSeconds 1200
@@ -58,8 +52,7 @@ switch ($Action) {
     'UpgradeSummarize' {
         # summarize is a plain npm global, NOT part of the Pi-owned agent prefix, so it
         # deliberately does not ride along with UpgradeNpmAgents.
-        $npmCommand = (Get-Command npm -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        $npm = Get-NpmGlobalExecutionContext -NpmCommandPath $npmCommand
+        $npm = Get-NpmGlobalExecutionContext
         $package = '@steipete/summarize'
         $result = Invoke-PackageSourceCommand -Manager npm -Executable $npm.NodeExecutable `
             -Arguments @($npm.NpmCli, 'update', '-g', $package) `

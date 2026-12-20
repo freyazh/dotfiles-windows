@@ -7,36 +7,29 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONME
 }
 $Root = [IO.Path]::GetFullPath($Root)
 $expectedHome = Join-Path $Root 'home'
-if ([IO.Path]::GetFullPath($HOME) -ne $expectedHome -or $env:SCOOP -ne (Join-Path $Root 'scoop')) {
-    throw 'The child process does not have the isolated HOME/SCOOP environment.'
+if ([IO.Path]::GetFullPath($HOME) -ne $expectedHome) {
+    throw 'The child process does not have the isolated HOME environment.'
 }
 $RepoRoot = Split-Path $PSScriptRoot
 . (Join-Path $RepoRoot 'scripts/windows-cli-release.ps1')
 . (Join-Path $RepoRoot 'scripts/personal-tools.ps1')
 $script:Failures = [Collections.Generic.List[string]]::new()
-$script:Installs = [Collections.Generic.List[string]]::new()
 function Register-Failure($What) { $script:Failures.Add($What) }
 function Install-DevCli { Install-WindowsCliRelease -Name dev-cli }
-function Scoop-Install([string[]]$Apps) {
-    foreach ($app in $Apps) {
-        $name = ($app -split '/')[-1]
-        if (Test-Path -LiteralPath (Join-Path $env:SCOOP "apps/$name/current/install.json")) { continue }
-        $script:Installs.Add($app)
-        $output = @(& scoop install $app *>&1)
-        $code = $LASTEXITCODE
-        $output | Out-Host
-        $plain = (($output -join "`n") -replace '\x1b\[[0-?]*[ -/]*[@-~]', '')
-        if ($code -ne 0 -or $plain -match '(?:^|\s)ERROR[ :!]') { throw "Scoop install failed: $app" }
-    }
-}
+$devPath = Join-Path $HOME '.local\bin\dev-cli.exe'
 # No implicit migration: explicit false overrides both legacy switches.
 Install-SelectedPersonalTools -Data @{installPersonalTools=$false;installHerdr=$true;installTranslate=$true}
-if ($script:Installs.Count -or (Test-Path (Join-Path $HOME '.local/bin/dev-cli.exe'))) { throw 'Explicit false installed a tool' }
+if ($script:Failures.Count -or (Test-Path -LiteralPath $devPath)) { throw 'Explicit false installed a tool or failed' }
 Install-SelectedPersonalTools -Data @{installPersonalTools=$true}
 if ($script:Failures.Count) { throw "Installer failures: $($script:Failures -join ', ')" }
 $records = foreach ($tool in Get-PersonalTools) {
     $owner = Get-PersonalToolOwner -Tool $tool
-    if ($owner.Kind -ne $tool.Manager) { throw "Wrong installation owner: $($tool.Id): $($owner.Kind)" }
+    if ($tool.Id -ne 'dev-cli') {
+        if ($owner.Kind -ne 'unavailable' -or $owner.Path) { throw "Unexpected owner: $($tool.Id)" }
+        [pscustomobject]@{tool=$tool.Id;owner=$owner.Kind;status='skipped';reason='no approved source'}
+        continue
+    }
+    if ($owner.Kind -ne 'release' -or $owner.Path -ne $devPath) { throw 'Wrong dev-cli installation owner or path' }
     $version = Get-PersonalToolVersion -Tool $tool -Path $owner.Path
     $help = @(& $owner.Path --help 2>&1) -join "`n"
     if ($LASTEXITCODE -ne 0 -or -not $help) { throw "Help failed: $($tool.Id)" }
@@ -45,20 +38,16 @@ $records = foreach ($tool in Get-PersonalTools) {
     $parseErrors = $null
     [Management.Automation.Language.Parser]::ParseInput($completion,[ref]$null,[ref]$parseErrors) | Out-Null
     if ($parseErrors.Count) { throw "PowerShell completion parse failed: $($tool.Id)" }
-    if ($tool.Id -in @('lazyclash','lazypueue','lazychezmoi','lazymlflow')) {
-        $check = @(& $owner.Path upgrade --check --json) -join "`n"
-        if ($LASTEXITCODE -ne 0) { throw "Upgrade check failed: $($tool.Id)" }
-        $report = $check | ConvertFrom-Json
-        if ($report.manager -ne 'scoop' -or $report.package -ne $tool.Id -or -not $report.can_upgrade) { throw "Upgrade owner mismatch: $($tool.Id)" }
-    }
-    [pscustomobject]@{tool=$tool.Id;owner=$owner.Kind;version=$version;help='passed';completion='passed';sha256=(Get-FileHash $owner.Path -Algorithm SHA256).Hash}
+    [pscustomobject]@{tool=$tool.Id;owner=$owner.Kind;status='passed';version=$version;help='passed';completion='passed';sha256=(Get-FileHash $owner.Path -Algorithm SHA256).Hash}
 }
-$before = @($records | ForEach-Object {$_.sha256})
-$installCount = $script:Installs.Count
+$before = ($records | Where-Object tool -EQ 'dev-cli').sha256
 Install-SelectedPersonalTools -Data @{installPersonalTools=$true}
-if ($script:Failures.Count -or $script:Installs.Count -ne $installCount) { throw 'Reapply reinstalled a package or failed' }
-$after = @(Get-PersonalTools | ForEach-Object { (Get-FileHash (Get-PersonalToolOwner -Tool $_).Path -Algorithm SHA256).Hash })
-if (Compare-Object $before $after) { throw 'Install-only reapply changed binaries' }
-Update-SelectedPersonalTools -Data @{installPersonalTools=$true} -WhatIf | Out-Host
+if ($script:Failures.Count -or $before -ne (Get-FileHash -LiteralPath $devPath -Algorithm SHA256).Hash) {
+    throw 'Install-only reapply failed or changed dev-cli'
+}
+$preview = @(Update-SelectedPersonalTools -Data @{installPersonalTools=$true} -WhatIf)
+if ($preview.Count -ne 5 -or ($preview | Where-Object { $_.Status -ne 'skipped' -or $_.Reason -ne 'no approved source' })) {
+    throw 'Expected five unavailable personal tools in the upgrade preview'
+}
 $records | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Root 'personal-tools-live.json') -Encoding utf8
-Write-Host 'PASS: six tools, verified owners, native version/help/completion, Scoop check, false gate and install-only reapply'
+Write-Host 'PASS: dev-cli release, version/help/completion, five source gaps, false gate and install-only reapply'

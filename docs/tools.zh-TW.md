@@ -1,10 +1,10 @@
 # 工具索引
 
 安裝清單在 `.chezmoiscripts/run_onchange_after_10_packages.ps1.tmpl`
-（單一事實來源），並由初始化開關控制。**scoop** 負責 CLI 工具；**winget** 負責
+（單一事實來源），並由初始化開關控制。**WinGet** 負責 CLI 工具；**winget** 負責
 GUI 應用程式。
 
-## CLI 工具（scoop）
+## CLI 工具（WinGet）
 
 本 repo 另提供原生 PowerShell 輔助指令 [`appsrc`](appsrc.md)，唯讀檢查 CLI
 來源、重複安裝與遮蔽，不需要另外安裝套件。
@@ -37,8 +37,8 @@ GUI 應用程式。
 | win32yank | Neovim 的剪貼簿提供者 |
 | gnupg | `gpg`（git commit 簽章、驗證） |
 
-Runtime **改用原生（scoop），不用 mise** —— 見 [rationale](rationale.md)。`node`
-（`nodejs-lts`）與 `bun` 由 scoop 安裝；啟用 **Extra runtimes** 時才會加裝 `go`、
+Runtime **改用原生（WinGet），不用 mise** —— 見 [rationale](rationale.md)。`node`
+（`nodejs-lts`）與 `bun` 由 WinGet 安裝；啟用 **Extra runtimes** 時才會加裝 `go`、
 `rust`（rustup）、`ruby`。預設 **Python** 由 uv 管理：`uv python install --default --preview`
 會把 `python`/`python3` 放到 `~/.local/bin`（PATH 上排在 Store 的 `python.exe`
 app-alias 前面），所以 `python`、`uv run`、`uv venv`
@@ -117,20 +117,14 @@ Windows 凍結**的 chezmoi 指令，把跨平台 dotfiles（`daviddwlee84/dotfi
     已從預設清單移除：在 Windows-on-ARM 上其安裝程式屬低信譽二進位，會被
     Windows Defender / SmartScreen 誤判為 PUA（受管機器的 PUA 防護更嚴），且與
     VSCode / Cursor / nvim 功能重疊。想要的話自行安裝：
-    `winget install Notepad++.Notepad++` 或 `scoop install notepadplusplus`。
+    `winget install Notepad++.Notepad++` 或 `winget install --exact --id Notepad++.Notepad++`。
 
 !!! note "受管／公司機器"
     **Managed machine** 初始化開關會略過 org 政策常擋的 app —— **Grammarly** 與
     **Tailscale**（其 MSI 在政策下以 exit `1625` 失敗）。個人機器把開關關掉即可
     照常安裝。
 
-!!! note "Alacritty 與 Nerd Font（machine-wide 安裝）"
-    scoop 的 `nerd-fonts` bucket 是把 **Hack Nerd Font Mono** 註冊在*使用者層級*
-    （HKCU）。Windows Terminal 與 WezTerm 看得到使用者字型，但 **Windows 上的
-    Alacritty 只讀 machine-wide 字型集**，因此找不到字型、退回預設。修法（需系統
-    管理員）：`just install-fonts-machine-wide`（執行 `scoop install -g Hack-NF-Mono
-    Hack-NF`），再重啟 Alacritty。用
-    `[System.Drawing.FontFamily]::Families.Name | Select-String Hack` 診斷字型家族名。
+若字形缺失，請洽 IT 安裝 Hack Nerd Font / Mono；本專案不會自動安裝字型。
 
 ## AI agents
 
@@ -140,7 +134,7 @@ Windows 凍結**的 chezmoi 指令，把跨平台 dotfiles（`daviddwlee84/dotfi
   版；與 GUI 應用程式中的桌面程式 `Anthropic.Claude` 不同）。以
   `just upgrade-winget` 升級，不再走 npm。
 - **OpenCode**（`opencode-ai`）、**Codex**（`@openai/codex`）、**Copilot CLI**
-  （`@github/copilot`）—— 透過 **npm** 全域安裝（由 scoop 的 `node` 提供）。
+  （`@github/copilot`）—— 透過 **npm** 全域安裝（由 WinGet 的 `node` 提供）。
   公司機器可能因 `registry.npmjs.org` 被封鎖而使用內部 pull-through mirror。npm 會遵守
   設定的 registry，Bun 不會，因此 `copilot-proxy` 優先以 npm 安裝到自己的 prefix。
   用 `npm view <package>@<version> version` 診斷 mirror，不要用 `npm ping`；對應的
@@ -148,7 +142,7 @@ Windows 凍結**的 chezmoi 指令，把跨平台 dotfiles（`daviddwlee84/dotfi
   `copilot-api-connectionrefused-stale-bun-only-module` 與
   `packagefeedproxy-npm-404-wrong-base-path`。
 - **Pi**（`@earendil-works/pi-coding-agent`）—— 走同一套 corporate-first npm
-  政策，固定裝進 Scoop Node 自有的 persistent prefix，並一律加上
+  政策，固定裝進 native Node 自有的 persistent prefix，並一律加上
   `--ignore-scripts --no-bin-links`。chezmoi 管理的 `pi.cmd` 與私有
   `pia-pi.ps1` launcher 會直接解析
   package 宣告的 `bin.pi` entrypoint，因此不會刪除其他 npm `pi` shim。遷移精確的
@@ -163,7 +157,7 @@ Windows 凍結**的 chezmoi 指令，把跨平台 dotfiles（`daviddwlee84/dotfi
 - **Oh My Pi（`omp`）** —— 以 `-Binary` 執行官方
   `https://omp.sh/install.ps1`，只安裝預編譯 Windows binary。只有
   `%LOCALAPPDATA%\omp\omp.exe` 確實存在，且 `--version` 成功回傳非空內容，才算
-  安裝成功。PATH 也會加入 Scoop Git 真正的 `bin` 目錄，讓上游 installer 能把
+  安裝成功。PATH 也會加入 native Git 真正的 `bin` 目錄，讓上游 installer 能把
   `bash.exe` 記錄給 OMP 的 shell 功能。
 - **`pia`** —— chezmoi external 會把 `daviddwlee84/pi-agents` fast-forward 到
   `~/.local/share/pi-agents`；只有 `bin/pia.cmd` 存在時，才把它的 `bin` 提升到
@@ -188,8 +182,8 @@ Windows 凍結**的 chezmoi 指令，把跨平台 dotfiles（`daviddwlee84/dotfi
   `-EncodedCommand`，因為 Windows 上 Codex 0.144 會再以 `cmd.exe /C` 包住整條 hook，含
   nested quotes 的 `-File "..."` path 會被破壞。新 command identity 需在 Codex `/hooks`
   review 一次；chezmoi 不會寫入 trust hash。
-- **OpenCode Desktop** —— `opencode-ai` CLI 的 GUI 版，由 scoop 安裝
-  （`extras/opencode-desktop`）。
+- **OpenCode Desktop** —— `opencode-ai` CLI 的 GUI 版，由 WinGet 安裝
+  （`Anomaly.OpenCode.Desktop`）。
 - **claude-hud** —— 顯示在 Claude Code 輸入框下方的狀態列 HUD。同一個
   `run_onchange` 合併腳本（`.chezmoiscripts/run_onchange_after_25_claude_settings.ps1.tmpl`）
   會彼此獨立地深度合併 `~/.claude/settings.json` 與穩定路徑
@@ -200,7 +194,7 @@ Windows 凍結**的 chezmoi 指令，把跨平台 dotfiles（`daviddwlee84/dotfi
   external usage path 與未來新增的 key 仍由使用者擁有。選用的
   `~/.claude/claude-hud.json` per-config override 永遠不會被修改，並可刻意遮蔽受管 base。
   外掛會在首次啟動時從 marketplace 自動安裝；受 guard 保護的 Git Bash status-line
-  command 使用 scoop 的 `node`，在 plugin cache 尚未出現前會安靜地 no-op。
+  command 使用 WinGet 的 `node`，在 plugin cache 尚未出現前會安靜地 no-op。
   settings overlay 也會啟用 `pyright-lsp`，並設定 `permissions.defaultMode: auto` 與
   `skipDangerousModePermissionPrompt`。執行 `chezmoi apply` 後請**重啟 Claude Code**以載入
   新安裝的外掛。參見[同時執行多個代理](claude-code-agents.zh-TW.md)。
@@ -247,14 +241,14 @@ Herdr 與 herdr-plus 在沒有明確 proxy 環境變數時，會暫時沿用 Win
 | 開關 | 安裝內容 |
 |---|---|
 | Local LLM tools | Ollama（`Ollama.Ollama`）+ LiteLLM（`uv tool install 'litellm[proxy]'`） |
-| summarize | [`summarize`](https://github.com/steipete/summarize) —— YouTube／podcast／網頁／PDF → LLM 摘要，預設輸出繁體中文。沒有 scoop/winget manifest，所以用 npm 全域套件（`@steipete/summarize`，Node 24+ 由 baseline 的 `nodejs-lts` 提供），外加 scoop 的 `ffmpeg`／`yt-dlp`／`tesseract`。`--cli claude|codex|gemini|pi` 可沿用已登入的 coding CLI 而非 API key。`~/.summarize/config.json` 採 `modify_` overlay，因為 summarize 自己也會改寫該檔；包裝函式 `ytsum`／`sumq`／`suml`／`sumj` 放在 `profile.d/32_summarize.ps1`。以 `just upgrade-summarize` 升級。見 [summarize](summarize.zh-TW.md)。 |
-| Tunnel tools | ngrok、cloudflared（scoop） |
-| IaC tools | Terraform、OpenTofu（scoop）+ Azure CLI 與 `azure-devops` 擴充（`az devops`/`az repos`,winget） |
+| summarize | [`summarize`](https://github.com/steipete/summarize) —— YouTube／podcast／網頁／PDF → LLM 摘要，預設輸出繁體中文。沒有 WinGet manifest，所以用 npm 全域套件（`@steipete/summarize`，Node 24+ 由 baseline 的 `nodejs-lts` 提供），外加 WinGet 的 `ffmpeg`／`yt-dlp`／`tesseract`。`--cli claude|codex|gemini|pi` 可沿用已登入的 coding CLI 而非 API key。`~/.summarize/config.json` 採 `modify_` overlay，因為 summarize 自己也會改寫該檔；包裝函式 `ytsum`／`sumq`／`suml`／`sumj` 放在 `profile.d/32_summarize.ps1`。以 `just upgrade-summarize` 升級。見 [summarize](summarize.zh-TW.md)。 |
+| Tunnel tools | ngrok、cloudflared（WinGet） |
+| IaC tools | Terraform、OpenTofu（WinGet）+ Azure CLI 與 `azure-devops` 擴充（`az devops`/`az repos`,winget） |
 | OpenSSH server | Microsoft OpenSSH Server（sshd）：保留既有 Microsoft MSI 安裝，否則安裝 Windows capability；驗證 service／listener／firewall，並把真實 pwsh executable 設為整台機器的預設 shell。需系統管理員；見下方檢查清單。 |
-| herdr multiplexer | herdr，原生 Windows 終端多工器（**stable 0.9.1+**）。沒有 scoop/winget manifest —— 透過驗證過雜湊的 herdr.dev 官方安裝器安裝；設定受管於 `~/.config/herdr/config.toml`（以 pwsh 為預設 shell）。此套件也會從官方最新 Windows release 安裝 [`dev`](https://github.com/daviddwlee84/dev-cli)，驗證 SHA-256 後放到 `~\.local\bin`，並以 `dev-cli` 名稱提供，讓 Microsoft DevTool 保留 `dev`（`prefix+d` dashboard + PowerShell completion）；另安裝 herdr-plus（`prefix+y` Quick Actions / `prefix+O` Projects）。即使 Extra runtimes 關閉，仍會為 herdr-plus 安裝 Scoop Go。Apply 只安裝缺少的 dev-cli；`just upgrade-dev` 才會升級到最新 release。六個低頻 pane/workspace copy 操作集中在 `prefix+y`，互動式 path picker 保留在 `prefix+p`。`prefix+alt+e` 會直接編輯既有且非空的 `HERDR_CONFIG_PATH` target；未設定時則編輯 `~/.config/herdr/config.toml`。它驗證同一個檔案，再透過繼承的 socket reload 目前 server，整個流程絕不呼叫 chezmoi。開啟 editor 前會在同一目錄建立唯一且保留 metadata 的備份。editor 或驗證失敗時，拒絕的內容會以權限受限的 `config.toml.invalid-*` sibling 保留，並原子式還原先前有效的 target；若只有 reload 失敗，則保留有效的新 target 與備份。`$env:EDITOR` 必須只指定一個會阻塞的 executable 或 wrapper；`code --wait` 之類的參數應放進 wrapper，不可塞入變數。未設定時，helper 依序 fallback 到 nvim，以及明確等待結束的 Notepad。日後執行 `chezmoi apply` 仍可重新套用 canonical `[theme]`、`[ui]`、`[terminal]` 與 `[keys]` tables。若要永久保存 runtime 改動，必須另外手動、選擇性地編輯 `.chezmoitemplates/herdr/config.toml`；此 target 使用 `modify_` merger，禁止對它執行 `chezmoi add` 或 `chezmoi re-add`，以免取代／繞過 merger 並匯入 runtime-owned state。每次 apply 也會把目前 Herdr binary 的官方 skill 寫入兩個 agent skill root。見 [rationale](rationale.zh-TW.md#wezterm-herdr-beta)。 |
-| Clink (cmd.exe) | [Clink](https://chrisant996.github.io/clink/)（scoop `main`）—— cmd.exe 的 Bash 風格行編輯，讓 **starship** + **zoxide** + **fzf** 也能用在 DOS 提示字元。沿用共用的 `starship.toml`；註冊使用者層級 cmd AutoRun、部署我們的 `starship.lua`，並把社群的 `clink-zoxide` / `clink-fzf` 橋接抓進 `%LocalAppData%\clink`。pwsh 仍是預設 —— 這是選用的次要 shell，只有 prompt + 導覽對等。見 [rationale](rationale.zh-TW.md#powershell-7-cmdexe-clink) 與 [Shell](shell.zh-TW.md#cmdexe-via-clink)。 |
+| herdr multiplexer | herdr，原生 Windows 終端多工器（**stable 0.9.1+**）。沒有 WinGet manifest —— 透過驗證過雜湊的 herdr.dev 官方安裝器安裝；設定受管於 `~/.config/herdr/config.toml`（以 pwsh 為預設 shell）。此套件也會從官方最新 Windows release 安裝 [`dev`](https://github.com/daviddwlee84/dev-cli)，驗證 SHA-256 後放到 `~\.local\bin`，並以 `dev-cli` 名稱提供，讓 Microsoft DevTool 保留 `dev`（`prefix+d` dashboard + PowerShell completion）；另安裝 herdr-plus（`prefix+y` Quick Actions / `prefix+O` Projects）。即使 Extra runtimes 關閉，仍會為 herdr-plus 安裝 WinGet Go。Apply 只安裝缺少的 dev-cli；`just upgrade-dev` 才會升級到最新 release。六個低頻 pane/workspace copy 操作集中在 `prefix+y`，互動式 path picker 保留在 `prefix+p`。`prefix+alt+e` 會直接編輯既有且非空的 `HERDR_CONFIG_PATH` target；未設定時則編輯 `~/.config/herdr/config.toml`。它驗證同一個檔案，再透過繼承的 socket reload 目前 server，整個流程絕不呼叫 chezmoi。開啟 editor 前會在同一目錄建立唯一且保留 metadata 的備份。editor 或驗證失敗時，拒絕的內容會以權限受限的 `config.toml.invalid-*` sibling 保留，並原子式還原先前有效的 target；若只有 reload 失敗，則保留有效的新 target 與備份。`$env:EDITOR` 必須只指定一個會阻塞的 executable 或 wrapper；`code --wait` 之類的參數應放進 wrapper，不可塞入變數。未設定時，helper 依序 fallback 到 nvim，以及明確等待結束的 Notepad。日後執行 `chezmoi apply` 仍可重新套用 canonical `[theme]`、`[ui]`、`[terminal]` 與 `[keys]` tables。若要永久保存 runtime 改動，必須另外手動、選擇性地編輯 `.chezmoitemplates/herdr/config.toml`；此 target 使用 `modify_` merger，禁止對它執行 `chezmoi add` 或 `chezmoi re-add`，以免取代／繞過 merger 並匯入 runtime-owned state。每次 apply 也會把目前 Herdr binary 的官方 skill 寫入兩個 agent skill root。見 [rationale](rationale.zh-TW.md#wezterm-herdr-beta)。 |
+| Clink (cmd.exe) | [Clink](https://chrisant996.github.io/clink/)（WinGet）—— cmd.exe 的 Bash 風格行編輯，讓 **starship** + **zoxide** + **fzf** 也能用在 DOS 提示字元。沿用共用的 `starship.toml`；註冊使用者層級 cmd AutoRun、部署我們的 `starship.lua`，並把社群的 `clink-zoxide` / `clink-fzf` 橋接抓進 `%LocalAppData%\clink`。pwsh 仍是預設 —— 這是選用的次要 shell，只有 prompt + 導覽對等。見 [rationale](rationale.zh-TW.md#powershell-7-cmdexe-clink) 與 [Shell](shell.zh-TW.md#cmdexe-via-clink)。 |
 | try（暫時性 workspace） | [`try`](https://github.com/tobi/try)，透過 `gem install try-cli` 安裝（若無 ruby 會一併裝）。建立以日期命名的 `~/src/tries/YYYY-MM-DD-name` 試驗目錄 + 模糊選擇器；`tri <git-url>` 會 clone 進其中一個。pwsh 指令是 **`tri`**（`try` 是保留字 —— 裸打 `try` 無法 parse；`& try` 可用）。見 [Shell](shell.zh-TW.md#try)。 |
-| translate（workstation 預設開） | [`translate`](https://github.com/daviddwlee84/translate) —— 終端機翻譯工具（CLI + TUI），走 copilot-proxy / Ollama / Google，另有離線的 CC-CEDICT + ECDICT 辭典。它沒有 scoop/winget manifest，也沒有預先編譯的 Windows release，所以用 `go install` 從原始碼編進 `~\.local\bin`（go 由該區塊自己裝，不必開「Extra runtimes」）；**第一次編譯要好幾分鐘**。附帶 pwsh tab 補全與 `translate` tv channel。見 [translate](translate.zh-TW.md)。 |
+| translate | 需要另行核准的原生套件。 |
 | Rime 輸入法 | [小狼毫 / Weasel](https://github.com/rime/weasel)（`Rime.Weasel`），Windows 版 Rime，註冊為**繁體中文**。winget manifest 是 machine-scope NSIS，套用時會跳 **UAC**。`%APPDATA%\Rime` 下的 `*.custom.yaml` 由 chezmoi 納管，其中引擎層設定與 macOS/Linux repo（鼠鬚管 / ibus-rime）**逐位元組共用**。見 [輸入法](input-method.zh-TW.md)。 |
 
 ### OpenSSH server：先檢查、再啟用、最後驗證
@@ -275,12 +269,7 @@ just enable-sshd
 
 helper 會先偵測可用的 Microsoft OpenSSH MSI／service，只有真的沒有 server 時才考慮
 Windows capability；不會只因 capability 顯示 `NotPresent` 就裝出互相競爭的第二套。
-它會解析真正的 Scoop `apps\pwsh\current\pwsh.exe`（或 PowerShell 7 MSI
-executable）、驗證為 Core 7+，再把該路徑寫入
-`HKLM\SOFTWARE\OpenSSH\DefaultShell`。這是 machine-wide 設定，會影響所有透過
-sshd 登入的帳號。若有 machine-wide PowerShell 7 MSI 會優先使用；若只有使用者層級
-Scoop 安裝，setup 會使用其真實 executable，但會警告其他 SSH 帳號可能無權穿越該
-使用者的 profile。多帳號 server 應先安裝並驗證 machine-wide PowerShell 7。
+請以系統層級安裝的原生 PowerShell 7 作為 SSH 預設 shell。
 `DefaultShellCommandOption` 只報告、不修改；應在實際安裝的 OpenSSH 版本上驗證
 command mode，而不是照搬歷史 registry 值。
 
@@ -340,7 +329,6 @@ index/registry，保留 parent shell 與 cache，並明確顯示 retry。切換�
 | `git-ops` | 常用 git 指令 → Enter 複製到剪貼簿 |
 | `ports` | 監聽中的 TCP ports → Ctrl+K 結束佔用的行程 |
 | `kill-process` | 依記憶體排序的行程 → Enter/Ctrl+K 結束、Ctrl+D 強制結束 |
-| `scoop-apps` | 已安裝的 scoop apps → Enter 資訊、Ctrl+U 更新、Ctrl+X 移除 |
 | `apps` | 從開始功能表捷徑啟動應用程式 |
 | `channels` | 依描述瀏覽所有 tv channel → Enter 開啟選定的 channel |
 | `translate` | 翻譯歷史 → Enter 複製譯文、Ctrl+Y 複製原文、Ctrl+S 朗讀（選用的 `translate`） |
@@ -350,7 +338,6 @@ index/registry，保留 parent shell 與 cache，並明確顯示 retry。切換�
 安裝與升級刻意分開。`chezmoi apply` 只安裝缺少的東西；升級要明確執行：
 
 ```powershell
-just upgrade-scoop     # scoop update *
 just upgrade-winget    # winget upgrade --all
 just upgrade-npm-agents # Pi/OpenCode/Codex/Copilot；請先關閉（Windows 會鎖 executable）
 just upgrade-omp       # 重跑官方 -Binary installer，再驗證 omp.exe
@@ -358,7 +345,7 @@ just upgrade-pia       # refresh chezmoi external checkout
 just upgrade-agents    # 聚合上面三個命令
 just upgrade-dev       # 驗證官方 Windows dev-cli release（Herdr stack）
 just upgrade-herdr     # 驗證過的官方 installer + 對應版本全域 skill（需在 Herdr 外執行）
-just upgrade-yazi-plugins # scoop update yazi，再執行 ya pkg upgrade
+just upgrade-yazi-plugins # winget upgrade --exact --id sxyazi.yazi，再執行 ya pkg upgrade
 just upgrade-translate # go install …/translate@latest（選用工具，不含在 `just upgrade` 裡）
 just upgrade-summarize # npm update -g @steipete/summarize（選用工具，不含在 `just upgrade` 裡）
 ```
@@ -368,35 +355,8 @@ just upgrade-summarize # npm update -g @steipete/summarize（選用工具，不�
 
 ## 個人工具組
 
-`installPersonalTools` 統一管理 dev-cli、translate、lazychezmoi、
-lazyclash、lazymlflow、lazypueue；workstation 預設開啟，minimal 關閉。
-明確設定 false 後，舊 Herdr/dev-cli 與 translate 安裝選擇不再生效，但不卸載
-既有工具。尚無此鍵的舊機保持舊選擇，直到 `chezmoi init --prompt` 記錄新選擇。
-
-Dev 保留已驗證官方 release 安裝器與 `dev-cli.exe` 名稱；translate 及新增四個
-工具使用 `daviddwlee84/scoop-bucket`。Apply 只安裝缺少的套件，保留未知來源
-執行檔，不建立後端服務。Herdr 保持獨立，workstation 預設開啟、minimal 關閉，
-已有選擇不變。Herdr 新安裝使用 stable，升級與設定合併保留既有 channel。
-
-```powershell
-just upgrade-personal-check # 預覽選定且已安裝的工具
-just upgrade-personal       # 透過原管理器升級
-```
-
-四個新增 Scoop 工具提供 `upgrade --check`。執行升級會退出工具，再由獨立
-進度視窗更新，因為 Scoop 會跳過仍在執行的程式。`handed-off` 只表示已交接，
-不是升級成功；以 `<tool> upgrade --status <operation-id> --json` 查看最終結果
-與實際版本。非互動呼叫遵循各工具原有確認旗標。PowerShell 補全依已安裝
-執行檔快取，reload 後仍有效；shell 啟動不會安裝缺少的工具。
-
-Scoop 更新尚在進行時，請使用回傳的 `status_command`；它在安裝目錄外查詢，
-避免查詢本身被 Scoop 判定為工具仍在執行。完成後可用原工具的
-`upgrade --status <operation-id>`。若主機不允許程序脫離 job，請保留啟動它的
-終端，直到結果成為完成、失敗或阻擋等最終狀態。
-
-`exp` 暫緩 Windows 發布與預設安裝，待 canonical storage 與原生 runtime
-驗證完成；既有手動安裝副本保持不動，也不納入此套件升級。
-
+dev-cli 繼續使用原有的驗證及升級流程。其他個人工具與 Pueue 沒有已核准的
+WinGet 對應套件，會列出缺口，不自動改用其他來源。CLI 對照表在 `scripts/winget-tools.ps1`。
 
 ## GUI 客戶端與 Herdr 2（Sheprd、Herdr App、herdr-core）
 

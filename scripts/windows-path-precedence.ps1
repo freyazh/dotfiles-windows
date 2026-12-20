@@ -13,13 +13,30 @@ function ConvertTo-WindowsPathEntries {
         [string[]]$PathValues
     )
 
+    # Match whole directories, including direct app bins as well as shims.
+    $roots = @(
+        "$HOME\scoop"
+        if ($env:USERPROFILE) { "$env:USERPROFILE\scoop" }
+        if ($env:ProgramData) { "$env:ProgramData\scoop" }
+        $env:SCOOP
+        $env:SCOOP_GLOBAL
+    )
+    $excluded = foreach ($root in $roots) {
+        if (-not [string]::IsNullOrWhiteSpace($root)) {
+            [Environment]::ExpandEnvironmentVariables($root).Trim().Trim('"').Replace('/', '\').TrimEnd('\') + '\'
+        }
+    }
     $seen = [System.Collections.Generic.HashSet[string]]::new(
         [System.StringComparer]::OrdinalIgnoreCase
     )
     foreach ($value in $PathValues) {
         $expandedValue = [Environment]::ExpandEnvironmentVariables([string]$value)
-        foreach ($entry in ($expandedValue -split ';')) {
+        :entries foreach ($entry in ($expandedValue -split ';')) {
             $candidate = $entry.Trim()
+            $key = $candidate.Trim('"').Replace('/', '\').TrimEnd('\') + '\'
+            foreach ($prefix in $excluded) {
+                if ($key.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue entries }
+            }
             if ($candidate -and $seen.Add($candidate)) {
                 $candidate
             }

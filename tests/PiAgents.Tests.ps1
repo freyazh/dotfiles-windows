@@ -86,6 +86,44 @@ BeforeAll {
     }
 }
 
+Describe 'Native npm execution context' -Skip:(-not $IsWindows) {
+    It 'uses the bundled CLI for all probes and rejects incomplete or foreign installations' {
+        $savedProgramFiles = $env:ProgramFiles
+        $savedPath = $env:PATH
+        try {
+            $env:ProgramFiles = Join-Path $TestDrive 'Program Files'
+            $bin = Join-Path $env:ProgramFiles 'nodejs'
+            $cli = Join-Path $bin 'node_modules\npm\bin\npm-cli.js'
+            $other = Join-Path $TestDrive 'Other'
+            $foreign = Join-Path $other 'npm.cmd'
+            New-Item -ItemType Directory -Force -Path (Split-Path $cli), $other | Out-Null
+            Copy-Item -LiteralPath (Join-Path $savedProgramFiles 'nodejs\node.exe') -Destination $bin
+            '@exit /b 37' | Set-Content -LiteralPath $foreign, (Join-Path $bin 'npm.cmd')
+            $env:PATH = "$other;$savedPath"
+            @'
+const path = require('node:path');
+if (process.argv[2] === 'root') console.log(path.join(path.dirname(process.execPath), '..', 'OtherPrefix', 'node_modules'));
+else if (process.argv[4] === 'cache') console.log('native-cache');
+else if (process.argv[4] === 'strict-ssl') console.log('true');
+'@ | Set-Content -LiteralPath $cli
+
+            $npm = Get-NpmGlobalExecutionContext
+            $npm.NodeExecutable | Should -BeExactly (Join-Path $bin 'node.exe')
+            $npm.NpmCli | Should -BeExactly $cli
+            $npm.Prefix | Should -BeExactly (Join-Path $env:ProgramFiles 'OtherPrefix')
+            $npm.Cache | Should -BeExactly 'native-cache'
+            $npm.ConfigValues['strict-ssl'] | Should -BeExactly 'true'
+            { Get-NpmGlobalExecutionContext -NpmCommandPath $foreign } | Should -Throw '*system Node.js*'
+            Remove-Item -LiteralPath $cli
+            { Get-NpmGlobalExecutionContext -NpmCommandPath (Get-PiOwnedNpmCommandPath) } |
+                Should -Throw '*missing*npm-cli.js*'
+        } finally {
+            $env:ProgramFiles = $savedProgramFiles
+            $env:PATH = $savedPath
+        }
+    }
+}
+
 Describe 'Pi npm package lifecycle' {
     BeforeEach {
         $script:NpmRoot = Join-Path $TestDrive 'node_modules'
@@ -117,25 +155,28 @@ Describe 'Pi npm package lifecycle' {
         Should -Invoke Invoke-PackageSourceCommand -Times 1 -Exactly -ParameterFilter {
             $Manager -eq 'npm' -and
             $PackageSpec -eq '@earendil-works/pi-coding-agent' -and
-            $ManagedMachine -and -not $AllowPublicFallback
+            $NpmPrefix -eq $script:NpmContext.Prefix -and $ManagedMachine -and -not $AllowPublicFallback
         }
     }
 
-    It 'normalizes Pi to the owned Scoop npm prefix regardless of ambient npm config' {
-        $savedScoop = $env:SCOOP
+    It 'isolates Pi from the global prefix without changing the native Node and npm pair or source settings' {
+        $savedLocal = $env:LOCALAPPDATA
         try {
-            $env:SCOOP = Join-Path $TestDrive 'CustomScoop'
+            $env:LOCALAPPDATA = Join-Path $TestDrive 'Local AppData'
             $ambient = New-TestNpmContext -Root (Join-Path $TestDrive 'ForeignPrefix/node_modules')
+            $ambient.ConfigValues = @{ 'strict-ssl' = 'true' }
 
             $owned = Get-PiOwnedNpmContext -NpmContext $ambient
 
-            $owned.Prefix | Should -BeExactly (Join-Path $env:SCOOP 'persist\nodejs-lts\bin')
+            $owned.Prefix | Should -BeExactly (Join-Path $env:LOCALAPPDATA 'pi-npm')
             $owned.Root | Should -BeExactly (Join-Path $owned.Prefix 'node_modules')
-            (Get-PiOwnedNpmCommandPath) | Should -BeExactly `
-                (Join-Path $env:SCOOP 'apps\nodejs-lts\current\npm.cmd')
+            $owned.NodeExecutable | Should -BeExactly $ambient.NodeExecutable
+            $owned.NpmCli | Should -BeExactly $ambient.NpmCli
+            $owned.Cache | Should -BeExactly $ambient.Cache
+            $owned.ConfigValues['strict-ssl'] | Should -BeExactly 'true'
+            $ambient.Prefix | Should -BeExactly (Join-Path $TestDrive 'ForeignPrefix')
         } finally {
-            if ($null -eq $savedScoop) { Remove-Item Env:SCOOP -ErrorAction SilentlyContinue }
-            else { $env:SCOOP = $savedScoop }
+            $env:LOCALAPPDATA = $savedLocal
         }
     }
 
@@ -351,7 +392,7 @@ Describe 'Pi npm package lifecycle' {
         Remove-Item -LiteralPath $snapshot -Recurse -Force
     }
 
-    It 'fails clearly before any npm action when Scoop Node is too old' {
+    It 'fails clearly before any npm action when system Node is too old' {
         $null = Add-TestPackageManifest -Root $script:NpmRoot `
             -Package '@mariozechner/pi-coding-agent'
         Mock Get-PiNodeVersion { [version] '22.18.0' }
@@ -387,14 +428,23 @@ Describe 'Pi canonical entrypoint health probe' {
 Describe 'OMP official binary lifecycle' {
     BeforeEach {
         $script:SavedLocalAppData = $env:LOCALAPPDATA
+        $script:SavedProgramFiles = $env:ProgramFiles
+        $script:SavedPath = $env:PATH
         $script:SavedPiInstallDirectory = $env:PI_INSTALL_DIR
+        $env:ProgramFiles = Join-Path $TestDrive 'Program Files'
         $env:LOCALAPPDATA = Join-Path $TestDrive 'LocalAppData'
         Remove-Item -LiteralPath $env:LOCALAPPDATA -Recurse -Force -ErrorAction SilentlyContinue
+        $script:GitBin = Join-Path $env:ProgramFiles 'Git\bin'
+        New-Item -ItemType File -Path (Join-Path $script:GitBin 'bash.exe') -Force | Out-Null
+        Mock Get-OmpUserPathSnapshot { [pscustomobject]@{ ProcessPath = $env:PATH } }
+        Mock Restore-OmpUserPathSnapshot { $env:PATH = $Snapshot.ProcessPath }
         Remove-Item Env:OMP_TEST_BINARY_SWITCH -ErrorAction SilentlyContinue
         Remove-Item Env:OMP_TEST_INSTALL_DIR -ErrorAction SilentlyContinue
     }
 
     AfterEach {
+        $env:ProgramFiles = $script:SavedProgramFiles
+        $env:PATH = $script:SavedPath
         if ($null -eq $script:SavedLocalAppData) { Remove-Item Env:LOCALAPPDATA -ErrorAction SilentlyContinue }
         else { $env:LOCALAPPDATA = $script:SavedLocalAppData }
         if ($null -eq $script:SavedPiInstallDirectory) { Remove-Item Env:PI_INSTALL_DIR -ErrorAction SilentlyContinue }
@@ -403,14 +453,29 @@ Describe 'OMP official binary lifecycle' {
         Remove-Item Env:OMP_TEST_INSTALL_DIR -ErrorAction SilentlyContinue
     }
 
-    It 'invokes the official installer as a scriptblock with Binary' {
+    It 'prefers machine Git, accepts native per-user Git and never falls back to arbitrary PATH Bash' {
+        $userBin = Join-Path $env:LOCALAPPDATA 'Programs\Git\bin'
+        New-Item -ItemType File -Path (Join-Path $userBin 'bash.exe') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $TestDrive 'bash.exe') -Force | Out-Null
+        $env:PATH = "$TestDrive;$env:PATH"
+        Get-OmpGitBashDirectory | Should -BeExactly $script:GitBin
+        Remove-Item -LiteralPath (Join-Path $script:GitBin 'bash.exe')
+        Get-OmpGitBashDirectory | Should -BeExactly $userBin
+        Remove-Item -LiteralPath (Join-Path $userBin 'bash.exe')
+        { Get-OmpGitBashDirectory } | Should -Throw '*Git for Windows*'
+    }
+
+    It 'invokes the official installer with Binary and temporarily puts native Git Bash first' {
         $env:PI_INSTALL_DIR = Join-Path $TestDrive 'hostile-install-root'
+        $env:PATH = "$TestDrive;$script:GitBin;$env:PATH"
+        $originalPath = $env:PATH
         Mock Invoke-RestMethod {
-            'param([switch] $Binary); $env:OMP_TEST_BINARY_SWITCH = [string][bool]$Binary; $env:OMP_TEST_INSTALL_DIR = $env:PI_INSTALL_DIR'
+            'param([switch] $Binary); $env:OMP_TEST_BINARY_SWITCH = [string][bool]$Binary; $env:OMP_TEST_INSTALL_DIR = $env:PI_INSTALL_DIR; ($env:PATH -split ";")[0]'
         }
 
-        Invoke-OmpOfficialBinaryInstaller
+        Invoke-OmpOfficialBinaryInstaller | Should -BeExactly $script:GitBin
 
+        $env:PATH | Should -BeExactly $originalPath
         $env:OMP_TEST_BINARY_SWITCH | Should -BeExactly 'True'
         $env:OMP_TEST_INSTALL_DIR | Should -BeExactly (Split-Path -Parent (Get-OmpBinaryPath))
         $env:PI_INSTALL_DIR | Should -BeExactly (Join-Path $TestDrive 'hostile-install-root')
@@ -466,7 +531,6 @@ Describe 'OMP official binary lifecycle' {
 
     It 'accepts only the exact owned binary after a non-empty version probe' {
         $expected = Get-OmpBinaryPath
-        Mock Add-ScoopGitBashToProcessPath {}
         Mock Invoke-OmpOfficialBinaryInstaller {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $expected) | Out-Null
             'fake' | Set-Content -LiteralPath $expected
@@ -479,7 +543,6 @@ Describe 'OMP official binary lifecycle' {
     }
 
     It 'fails verification when the installer creates no owned binary' {
-        Mock Add-ScoopGitBashToProcessPath {}
         Mock Invoke-OmpOfficialBinaryInstaller {}
         Mock Get-OmpBinaryVersion { 'foreign omp' }
 
@@ -491,7 +554,6 @@ Describe 'OMP official binary lifecycle' {
         $expected = Get-OmpBinaryPath
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $expected) | Out-Null
         'fake' | Set-Content -LiteralPath $expected
-        Mock Add-ScoopGitBashToProcessPath {}
         Mock Invoke-OmpOfficialBinaryInstaller {}
         Mock Get-OmpBinaryVersion { throw 'empty version' } -ParameterFilter { $Path -eq $expected }
 
@@ -502,7 +564,6 @@ Describe 'OMP official binary lifecycle' {
         $expected = Get-OmpBinaryPath
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $expected) | Out-Null
         'known-good' | Set-Content -LiteralPath $expected -NoNewline
-        Mock Add-ScoopGitBashToProcessPath {}
         Mock Invoke-OmpOfficialBinaryInstaller {
             'broken' | Set-Content -LiteralPath $expected -NoNewline
             throw 'download failed after overwrite'
@@ -518,7 +579,6 @@ Describe 'OMP official binary lifecycle' {
         $expected = Get-OmpBinaryPath
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $expected) | Out-Null
         'known-good' | Set-Content -LiteralPath $expected -NoNewline
-        Mock Add-ScoopGitBashToProcessPath {}
         Mock Invoke-OmpOfficialBinaryInstaller {
             'broken' | Set-Content -LiteralPath $expected -NoNewline
             throw 'installer failed'
@@ -586,23 +646,23 @@ Describe 'chezmoi and shell integration for Pi, pia, and OMP' {
         $script:ToolsSource | Should -Match '& \$piaExe completion powershell'
     }
 
-    It 'presence-gates PATH entries for pia, OMP, and Scoop Git Bash' {
+    It 'presence-gates PATH entries for pia, OMP, and native Git Bash' {
         $enabled = Render-EnvironmentProfile -Enabled $true
         $disabled = Render-EnvironmentProfile -Enabled $false
 
         $enabled | Should -Match 'bin\\pia\.cmd'
         $enabled | Should -Match "Join-Path \`$env:LOCALAPPDATA 'omp'"
         $enabled | Should -Match "Join-Path \`$OmpRoot 'omp\.exe'"
-        $enabled | Should -Match "Join-Path \`$ScoopRoot 'apps\\git\\current\\bin'"
-        $enabled | Should -Match "Join-Path \`$ScoopGitBin 'bash\.exe'"
+        $enabled | Should -Match 'ProgramFiles.*Git\\bin'
+        $enabled | Should -Match 'Test-Path.*bash\.exe.*-PathType Leaf'
         $enabled | Should -Match '(?s)-not \$env:PIA_PI_BIN.*PIA_PI_BIN = \$PiOwnedLauncher'
         $enabled | Should -Match '(?s)-not \$env:PIA_OMP_BIN.*PIA_OMP_BIN = \$OmpOwnedBinary'
         $enabled | Should -Match 'function global:pi'
         $enabled | Should -Match 'Get-Command pi -CommandType Alias, Function'
-        $disabled | Should -Not -Match '(?m)^\$(?:PiaRoot|OmpRoot|ScoopGitBin)\s*='
+        $disabled | Should -Not -Match '(?m)^\$(?:PiaRoot|OmpRoot|NativeGitBin)\s*='
         $disabled | Should -Not -Match 'PIA_(?:PI|OMP)_BIN'
         $disabled | Should -Not -Match 'function global:pi'
-        $disabled | Should -Not -Match 'Join-Path \$(?:PiaRoot|OmpRoot|ScoopGitBin)'
+        $disabled | Should -Not -Match 'Join-Path \$(?:PiaRoot|OmpRoot|NativeGitBin)'
         $disabled | Should -Match "Join-Path \`$HOME '\.local/bin'"
         $disabled | Should -Match "Programs\\Herdr\\bin"
     }
@@ -618,7 +678,9 @@ Describe 'chezmoi and shell integration for Pi, pia, and OMP' {
         $enabled | Should -Match 'preserving existing \$Name override'
         $enabled | Should -Match "\.local\\share\\pi-agents\\bin"
         $enabled | Should -Match 'piaLauncher.*pia\.cmd'
-        $enabled | Should -Match 'scoopGitBash.*bash\.exe'
+        $enabled | Should -Match 'ProgramFiles.*Git\\bin'
+        $enabled | Should -Match 'LOCALAPPDATA.*Programs\\Git\\bin'
+        $enabled | Should -Match 'Test-Path.*bash\.exe.*-PathType Leaf'
         $enabled | Should -Match '(?s)foreach \(\$entry in \$ownedPathEntries\).*foreach \(\$entry in @\(\$raw -split.*Test-SameEnvironmentPath'
         $enabled | Should -Match 'DoNotExpandEnvironmentNames'
         $enabled | Should -Match "GetValueKind\('Path'\)"
@@ -643,21 +705,23 @@ Describe 'chezmoi and shell integration for Pi, pia, and OMP' {
     }
 
     It 'forwards Pi short flags, option values, and leading-dash arguments exactly' {
-        $savedScoop = $env:SCOOP
+        $savedProgramFiles = $env:ProgramFiles
+        $savedLocal = $env:LOCALAPPDATA
         $savedCapture = $env:PI_WRAPPER_CAPTURE
         try {
-            $env:SCOOP = Join-Path $TestDrive 'WrapperScoop'
+            $env:ProgramFiles = Join-Path $TestDrive 'Program Files'
+            $env:LOCALAPPDATA = Join-Path $TestDrive 'Local AppData'
             $env:PI_WRAPPER_CAPTURE = Join-Path $TestDrive 'pi-wrapper-argv.json'
-            $node = Join-Path $env:SCOOP 'apps\nodejs-lts\current\node.exe'
-            $packageRoot = Join-Path $env:SCOOP `
-                'persist\nodejs-lts\bin\node_modules\@earendil-works\pi-coding-agent'
+            $node = Join-Path $env:ProgramFiles 'nodejs\node.exe'
+            $packageRoot = Join-Path $env:LOCALAPPDATA `
+                'pi-npm\node_modules\@earendil-works\pi-coding-agent'
             $entrypoint = Join-Path $packageRoot 'dist/cli.js'
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $node) | Out-Null
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $entrypoint) | Out-Null
-            $ambientNode = (Get-Command node -CommandType Application | Select-Object -First 1).Source
             if ($IsWindows) {
-                Copy-Item -LiteralPath $ambientNode -Destination $node
+                Copy-Item -LiteralPath (Join-Path $savedProgramFiles 'nodejs\node.exe') -Destination $node
             } else {
+                $ambientNode = (Get-Command node -CommandType Application | Select-Object -First 1).Source
                 $escapedNode = $ambientNode.Replace('"', '\"')
                 "#!/bin/sh`nexec `"$escapedNode`" `"`$@`"" | Set-Content -LiteralPath $node -NoNewline
                 & chmod +x $node
@@ -704,8 +768,8 @@ Describe 'chezmoi and shell integration for Pi, pia, and OMP' {
                 $env:PI_WRAPPER_CAPTURE | Should -Not -Exist
             }
         } finally {
-            if ($null -eq $savedScoop) { Remove-Item Env:SCOOP -ErrorAction SilentlyContinue }
-            else { $env:SCOOP = $savedScoop }
+            $env:ProgramFiles = $savedProgramFiles
+            $env:LOCALAPPDATA = $savedLocal
             if ($null -eq $savedCapture) { Remove-Item Env:PI_WRAPPER_CAPTURE -ErrorAction SilentlyContinue }
             else { $env:PI_WRAPPER_CAPTURE = $savedCapture }
         }
@@ -716,7 +780,7 @@ Describe 'chezmoi and shell integration for Pi, pia, and OMP' {
         $script:JustSource | Should -Match 'upgrade-omp:\s*\r?\n\s*pwsh -NoProfile -File ./scripts/upgrade-omp\.ps1'
         $script:JustSource | Should -Match 'upgrade-pia:\s*\r?\n\s*chezmoi apply --refresh-externals'
         $script:JustSource | Should -Match 'upgrade-agents: upgrade-npm-agents upgrade-omp upgrade-pia'
-        $script:JustSource | Should -Match 'upgrade: upgrade-scoop upgrade-winget'
+        $script:JustSource | Should -Match '(?m)^upgrade: upgrade-winget\r?$'
         $script:JustSource | Should -Not -Match 'upgrade:.*upgrade-agents'
         (Get-Content -Raw (Join-Path $RepoRoot 'scripts' 'upgrade-omp.ps1')) |
             Should -Match 'OMP is not installed at its managed path; skipping upgrade'

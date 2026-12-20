@@ -1,8 +1,7 @@
 #Requires -Version 7.4
 #Requires -PSEdition Core
 # 12_pueue.ps1 — silently ensure the per-user command queue daemon is ready.
-# Elevated package applies install Pueue's built-in Windows service; this is the
-# no-admin fallback and also recovers from a daemon that exited unexpectedly.
+# Optional: recover a detached daemon only when a native pair is already present.
 
 {{ include "scripts/pueue-bootstrap.ps1" | replace "#Requires -PSEdition Core" "# Core edition is required by the enclosing script." }}
 
@@ -12,8 +11,10 @@ try {
 } finally {
     $global:LASTEXITCODE = $pueuePreviousNativeExitCode
     foreach ($functionName in @(
+        'Test-PueueExecutable',
         'Resolve-PueueCommand',
         'Test-PueueAdministrator',
+        'Invoke-PueuedService',
         'Test-PueuedReady',
         'Wait-PueuedReady',
         'Start-PueuedIfNeeded'

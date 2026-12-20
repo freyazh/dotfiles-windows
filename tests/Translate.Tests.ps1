@@ -1,59 +1,56 @@
 #Requires -Version 7.4
 #Requires -PSEdition Core
-# Pester tests for the translate install path.
-#
-# translate moved from a version-pinned `go install` to the author's own scoop
-# bucket on 2026-08-27. These guard the two things that silently rot: the repo
-# drifting back to a source build, and the migration guard that stops a leftover
-# ~\.local\bin\translate.exe shadowing the scoop shim forever.
 
 BeforeAll {
     $RepoRoot        = Join-Path $PSScriptRoot '..'
     $PackageTemplate = Join-Path $RepoRoot '.chezmoiscripts' 'run_onchange_after_10_packages.ps1.tmpl'
-    $ToolsProfile    = Join-Path $RepoRoot 'dot_config' 'powershell' 'profile.d' '10_tools.ps1'
-    $Justfile        = Join-Path $RepoRoot 'justfile'
     . (Join-Path $RepoRoot 'scripts' 'personal-tools.ps1')
-    function Scoop-Install { param([string[]]$apps) }
-    $DocPath         = Join-Path $RepoRoot 'docs' 'translate.md'
 }
 
 Describe 'translate install path' {
-    BeforeAll {
-        $script:package = Get-Content -Raw -LiteralPath $PackageTemplate
-        $script:tools   = Get-Content -Raw -LiteralPath $ToolsProfile
-        $script:just    = Get-Content -Raw -LiteralPath $Justfile
-        $script:doc     = Get-Content -Raw -LiteralPath $DocPath
-    }
-
-    It 'installs from the personal scoop bucket, not from source' {
-        (Get-Content -Raw (Join-Path $RepoRoot 'scripts' 'personal-tools.ps1')) | Should -Match 'scoop bucket add daviddwlee84 https://github\.com/daviddwlee84/scoop-bucket'
-        (Get-SelectedPersonalTools @{installPersonalTools=$true} | Where-Object Id -EQ 'translate').Manager | Should -BeExactly 'scoop'
-    }
-
     It 'no longer go-installs translate or pins a version for it' {
+        $package = Get-Content -Raw -LiteralPath $PackageTemplate
         $package | Should -Not -Match 'go install "github\.com/daviddwlee84/translate'
         $package | Should -Not -Match '\$translateVersion'
     }
 
-    It 'preserves an unverified legacy PATH shadow without executing or deleting it' {
-        Mock Get-PersonalToolOwner { [pscustomobject]@{Kind='unmanaged';Path='legacy-copy';Id='translate'} }
-        Mock Scoop-Install {}
-        Install-SelectedPersonalTools @{installTranslate=$true}
-        Should -Invoke Scoop-Install -Times 0 -Exactly
+    It 'reports the legacy selection without resolving or probing a translator' {
+        Mock Get-Command { throw 'unexpected PATH lookup' } -ParameterFilter { $Name -eq 'translate' }
+        Mock Get-PersonalToolVersion { throw 'unexpected probe' }
+        $data = @{installTranslate=$true}
+        (Install-SelectedPersonalTools $data 3>&1) | Should -Match 'translate: no approved source'
+        $result = Update-SelectedPersonalTools $data
+        $result.Tool | Should -Be 'translate'
+        $result.Status | Should -Be 'skipped'
+        $result.Reason | Should -Be 'no approved source'
+        Should -Invoke Get-Command -Times 0 -Exactly -ParameterFilter { $Name -eq 'translate' }
+        Should -Invoke Get-PersonalToolVersion -Times 0 -Exactly
+    }
+}
+
+Describe 'Herdr translation without an approved source' {
+    BeforeAll {
+        $source = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'dot_config\herdr\pane-translate.ps1')
+        # Exercise argument handling without loading a live Herdr environment.
+        $pane = [scriptblock]::Create($source.Replace(". (Join-Path `$PSScriptRoot '_common.ps1')", ''))
+        function Show-HerdrNotice($Message) { throw $Message }
+        function Test-HerdrPresent { throw 'unexpected capture' }
     }
 
-    It 'still generates pwsh completions, cached against the binary mtime' {
-        $tools | Should -Match "Import-CachedInit -Name 'translate' -Exe 'translate'"
-        $tools | Should -Match 'translate completion powershell'
+    It 'rejects split, inline, copy and viewer requests before reading pane data' {
+        { & $pane visible } | Should -Throw '*no approved source*'
+        { & $pane visible --inline --to fr } | Should -Throw '*no approved source*'
+        { & $pane recent:20 --copy --to=fr } | Should -Throw '*no approved source*'
+        { & $pane __view nonexistent.fixture } | Should -Throw '*no approved source*'
     }
 
-    It 'upgrades through scoop' {
-        $just | Should -Match 'upgrade-translate:\s*\r?\n\s*scoop update translate'
-        $just | Should -Not -Match 'go install github\.com/daviddwlee84/translate@latest'
-    }
-
-    It 'documents the install path and the shadowing trap' {
-        $doc | Should -Match 'scoop install daviddwlee84/translate'
-        $doc | Should -Match 'Get-Command translate -All'
+    It 'still allows dry-run previews without a translator' {
+        function Test-HerdrPresent { $true }
+        function Assert-HerdrServerFresh { $true }
+        function Resolve-HerdrPane { 'w1:t1:p1' }
+        function Get-HerdrPaneText { 'preview text' }
+        Mock Out-Host {}
+        & $pane visible --dry-run
+        Should -Invoke Out-Host -Times 1 -Exactly
     }
 }

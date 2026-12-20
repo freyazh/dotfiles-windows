@@ -5,11 +5,9 @@
 function Get-PersonalTools {
     @(
         [pscustomobject]@{ Id = 'dev-cli'; Binary = 'dev-cli'; Manager = 'release'; VersionName = 'dev' }
-        [pscustomobject]@{ Id = 'translate'; Binary = 'translate'; Manager = 'scoop'; VersionName = 'translate' }
-        [pscustomobject]@{ Id = 'lazychezmoi'; Binary = 'lazychezmoi'; Manager = 'scoop'; VersionName = 'lazychezmoi' }
-        [pscustomobject]@{ Id = 'lazyclash'; Binary = 'lazyclash'; Manager = 'scoop'; VersionName = 'lazyclash' }
-        [pscustomobject]@{ Id = 'lazymlflow'; Binary = 'lazymlflow'; Manager = 'scoop'; VersionName = 'lazymlflow' }
-        [pscustomobject]@{ Id = 'lazypueue'; Binary = 'lazypueue'; Manager = 'scoop'; VersionName = 'lazypueue' }
+        foreach ($id in 'translate', 'lazychezmoi', 'lazyclash', 'lazymlflow', 'lazypueue') {
+            [pscustomobject]@{ Id = $id; Binary = $id; Manager = 'unavailable'; VersionName = $id }
+        }
     )
 }
 
@@ -27,47 +25,35 @@ function Get-SelectedPersonalTools {
     }
 }
 
+# Compatibility only: no legacy installation root is trusted or searched.
 function Get-PersonalScoopRoot {
-    if ($env:SCOOP) { return [IO.Path]::GetFullPath($env:SCOOP) }
-    Join-Path $HOME 'scoop'
+    return $null
 }
 
 function Get-PersonalToolOwner {
     param(
         [Parameter(Mandatory)]$Tool,
-        [string]$ScoopRoot = (Get-PersonalScoopRoot),
+        [string]$ScoopRoot,
         [string]$BinRoot = (Join-Path $HOME '.local\bin')
     )
-    $candidate = if ($Tool.Manager -eq 'release') {
-        Join-Path $BinRoot 'dev-cli.exe'
-    } else {
-        Join-Path $ScoopRoot "apps\$($Tool.Id)\current\$($Tool.Binary).exe"
+    if ($Tool.Id -ne 'dev-cli' -or $Tool.Manager -ne 'release') {
+        return [pscustomobject]@{ Kind = 'unavailable'; Path = $null; Id = $Tool.Id }
     }
-    $command = Get-Command $Tool.Binary -ListImported -ErrorAction SilentlyContinue
+    $candidate = Join-Path $BinRoot 'dev-cli.exe'
     $kind = 'missing'
-    if ($Tool.Manager -eq 'release') {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $kind = 'release' }
-        elseif ($command) { $kind = 'unmanaged' }
-    } else {
-        $receipt = Join-Path (Split-Path $candidate) 'install.json'
-        if (Test-Path -LiteralPath $receipt -PathType Leaf) {
-            try {
-                $installed = Get-Content -LiteralPath $receipt -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-                if ($installed.bucket -eq 'daviddwlee84' -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { $kind = 'scoop' }
-                else { $kind = 'unmanaged' }
-            } catch { $kind = 'unmanaged' }
-        } elseif ($command) { $kind = 'unmanaged' }
-        if ($kind -eq 'scoop' -and $command) {
-            $shim = Join-Path $ScoopRoot "shims\$($Tool.Binary).exe"
-            $allowed = @($candidate, $shim) | ForEach-Object { [IO.Path]::GetFullPath($_) }
-            if (-not $command.Source -or [IO.Path]::GetFullPath($command.Source) -notin $allowed) { $kind = 'unmanaged' }
-        }
-    }
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $kind = 'release' }
+    elseif (Get-Command dev-cli -ListImported -ErrorAction SilentlyContinue) { $kind = 'unmanaged' }
     [pscustomobject]@{ Kind = $kind; Path = $candidate; Id = $Tool.Id }
 }
 
 function Get-PersonalToolVersion {
     param([Parameter(Mandatory)]$Tool, [Parameter(Mandatory)][string]$Path)
+    if ($Tool.Id -ne 'dev-cli' -or $Tool.Manager -ne 'release') {
+        throw "$($Tool.Id): no approved source; refusing to run a version probe"
+    }
+    if ($Path -ne (Join-Path $HOME '.local\bin\dev-cli.exe')) {
+        throw 'Refusing to probe dev-cli outside its owned installation path'
+    }
     $output = @(& $Path --version 2>&1) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $output.Trim() -notmatch ('^' + [regex]::Escape($Tool.VersionName) + ' version \S+$')) {
         throw "Could not verify $($Tool.Id) at its owned installation path"
@@ -77,33 +63,18 @@ function Get-PersonalToolVersion {
 
 function Install-SelectedPersonalTools {
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Data)
-    $selected = @(Get-SelectedPersonalTools -Data $Data)
-    if ($selected.Count -eq 0) { return }
-    $bucketReady = $false
-    foreach ($tool in $selected) {
+    foreach ($tool in @(Get-SelectedPersonalTools -Data $Data)) {
         try {
             $owner = Get-PersonalToolOwner -Tool $tool
-            if ($owner.Kind -eq 'unmanaged') {
+            if ($owner.Kind -eq 'unavailable') {
+                Write-Warning "$($tool.Id): no approved source; skipping installation and preserving existing copies."
+                continue
+            }
+            if ($tool.Id -ne 'dev-cli' -or $owner.Kind -notin @('missing', 'release')) {
                 Write-Warning "$($tool.Id): existing installation is unmanaged or shadows the expected package; preserved."
                 continue
             }
-            if ($tool.Manager -eq 'release') { Install-DevCli; continue }
-            if (-not $bucketReady) {
-                $bucket = Join-Path (Get-PersonalScoopRoot) 'buckets\daviddwlee84'
-                if (Test-Path -LiteralPath $bucket -PathType Container) {
-                    $origin = @(& git -C $bucket remote get-url origin 2>$null) -join ''
-                    if ($LASTEXITCODE -ne 0 -or $origin -notmatch '^(https://github\.com/|git@github\.com:)daviddwlee84/scoop-bucket(?:\.git)?/?$') {
-                        throw 'Existing daviddwlee84 bucket has an unexpected source; it was not changed.'
-                    }
-                } else {
-                    & scoop bucket add daviddwlee84 https://github.com/daviddwlee84/scoop-bucket
-                    if ($LASTEXITCODE -ne 0) { throw 'Could not add the personal Scoop bucket' }
-                }
-                $bucketReady = $true
-            }
-            Scoop-Install @("daviddwlee84/$($tool.Id)")
-            $after = Get-PersonalToolOwner -Tool $tool
-            if ($after.Kind -eq 'scoop') { Write-Host (Get-PersonalToolVersion -Tool $tool -Path $after.Path) }
+            Install-DevCli
         } catch { Write-Warning $_; Register-Failure "personal:$($tool.Id)" }
     }
 }
@@ -113,23 +84,16 @@ function Update-SelectedPersonalTools {
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Data)
     foreach ($tool in @(Get-SelectedPersonalTools -Data $Data)) {
         $owner = Get-PersonalToolOwner -Tool $tool
-        if ($owner.Kind -notin @('release', 'scoop')) {
-            Write-Host "$($tool.Id): $($owner.Kind); skipping"
-            [pscustomobject]@{ Tool = $tool.Id; Status = 'skipped'; Reason = $owner.Kind }
+        if ($tool.Id -ne 'dev-cli' -or $owner.Kind -ne 'release') {
+            $reason = if ($owner.Kind -eq 'unavailable') { 'no approved source' } else { $owner.Kind }
+            Write-Host "$($tool.Id): $reason; skipping"
+            [pscustomobject]@{ Tool = $tool.Id; Status = 'skipped'; Reason = $reason }
             continue
         }
         if (-not $PSCmdlet.ShouldProcess($owner.Path, "Upgrade $($tool.Id) through $($owner.Kind)")) { continue }
         try {
             $before = Get-PersonalToolVersion -Tool $tool -Path $owner.Path
-            if ($owner.Kind -eq 'release') {
-                Install-WindowsCliRelease -Name dev-cli -Upgrade
-            } else {
-                $output = @(& scoop update $tool.Id *>&1)
-                $code = $LASTEXITCODE
-                $output | Out-Host
-                $plain = (($output -join "`n") -replace '\x1b\[[0-?]*[ -/]*[@-~]', '')
-                if ($code -ne 0 -or $plain -match 'Running process detected|Close them and try again|(?:^|\s)ERROR[ :!]') { throw 'Scoop reported a failure or skipped an active process; inspect its output before retrying.' }
-            }
+            Install-WindowsCliRelease -Name dev-cli -Upgrade
             $afterOwner = Get-PersonalToolOwner -Tool $tool
             if ($afterOwner.Kind -ne $owner.Kind) { throw 'Installation ownership changed during upgrade' }
             $after = Get-PersonalToolVersion -Tool $tool -Path $afterOwner.Path

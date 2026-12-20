@@ -12,15 +12,8 @@ local config = wezterm.config_builder()
 
 -- Open pwsh, not the default cmd.exe ("DOS").
 --
--- Point at the REAL pwsh.exe, NOT the scoop shim on PATH. Scoop's
--- ~/scoop/shims/pwsh.exe is a console-subsystem helper that re-launches the real
--- binary; when a GUI app like WezTerm spawns it, Windows pops a stray empty "DOS"
--- console window alongside the terminal (ScoopInstaller/Scoop#5049). Launching the
--- shimmed target directly avoids that phantom window. Falls back to the PATH shim
--- (still better than cmd.exe) if none of the known install paths exist.
 local function pwsh_exe()
   local candidates = {
-    wezterm.home_dir .. '\\scoop\\apps\\pwsh\\current\\pwsh.exe', -- scoop (this repo's bootstrap)
     'C:\\Program Files\\PowerShell\\7\\pwsh.exe',                 -- winget / MSI install
   }
   for _, path in ipairs(candidates) do

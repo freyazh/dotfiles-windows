@@ -1,11 +1,6 @@
 #Requires -Version 7.4
 #Requires -PSEdition Core
 
-$scoopRoot = if ($env:SCOOP) { $env:SCOOP } else { Join-Path $HOME 'scoop' }
-$node = Join-Path $scoopRoot 'apps\nodejs-lts\current\node.exe'
-$packageRoot = Join-Path $scoopRoot 'persist\nodejs-lts\bin\node_modules\@earendil-works\pi-coding-agent'
-$manifest = Join-Path $packageRoot 'package.json'
-
 if ($args.Count -gt 0 -and $args[0] -ceq 'update') {
     $includesSelf = $false
     $hasNonSelfTarget = $false
@@ -33,8 +28,16 @@ if ($args.Count -gt 0 -and $args[0] -ceq 'update') {
     }
 }
 
+if (-not [IO.Path]::IsPathFullyQualified($env:ProgramFiles) -or
+    -not [IO.Path]::IsPathFullyQualified($env:LOCALAPPDATA)) {
+    [Console]::Error.WriteLine('ProgramFiles and LOCALAPPDATA are required to locate system Node.js and managed Pi')
+    exit 127
+}
+$node = Join-Path $env:ProgramFiles 'nodejs\node.exe'
+$packageRoot = Join-Path $env:LOCALAPPDATA 'pi-npm\node_modules\@earendil-works\pi-coding-agent'
+$manifest = Join-Path $packageRoot 'package.json'
 if (-not (Test-Path -LiteralPath $node -PathType Leaf)) {
-    [Console]::Error.WriteLine("managed Scoop Node is missing: $node")
+    [Console]::Error.WriteLine("system Node.js is missing: $node")
     exit 127
 }
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {

@@ -7,16 +7,13 @@
 # process-scoped setup so the current PowerShell session does not need a restart.
 $ErrorActionPreference = 'Continue'
 
-$scoopRoot = if ($env:SCOOP) { $env:SCOOP } else { Join-Path $HOME 'scoop' }
 $piaBin = Join-Path $HOME '.local\share\pi-agents\bin'
 $piWrapperRoot = Join-Path $HOME '.config\powershell\bin'
 $piOwnedLauncher = Join-Path $piWrapperRoot 'pia-pi.ps1'
 $piCmdLauncher = Join-Path $piWrapperRoot 'pi.cmd'
 $ompRoot = Join-Path $env:LOCALAPPDATA 'omp'
 $ompOwnedBinary = Join-Path $ompRoot 'omp.exe'
-$scoopGitBin = Join-Path $scoopRoot 'apps\git\current\bin'
 $piaLauncher = Join-Path $piaBin 'pia.cmd'
-$scoopGitBash = Join-Path $scoopGitBin 'bash.exe'
 
 function Test-SameEnvironmentPath {
     param([string] $Left, [string] $Right)
@@ -96,7 +93,15 @@ function Add-OwnedPathEntries {
         $(if ((Test-Path -LiteralPath $piCmdLauncher -PathType Leaf) -and
             (Test-Path -LiteralPath $piOwnedLauncher -PathType Leaf)) { $piWrapperRoot }),
         $(if (Test-Path -LiteralPath $ompOwnedBinary -PathType Leaf) { $ompRoot }),
-        $(if (Test-Path -LiteralPath $scoopGitBash -PathType Leaf) { $scoopGitBin })
+        $(foreach ($gitBin in @(
+            (Join-Path $env:ProgramFiles 'Git\bin')
+            (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin')
+        )) {
+            if (Test-Path -LiteralPath (Join-Path $gitBin 'bash.exe') -PathType Leaf) {
+                $gitBin
+                break
+            }
+        })
     ) | Where-Object { $_ }
     if (-not $ownedPathEntries) { return }
 

@@ -52,7 +52,7 @@ function Resolve-ConfiguredEditor {
             }
         }
     }
-    throw "No usable editor for $($preference.Preset); install micro with scoop install micro, then retry"
+    throw "No usable editor for $($preference.Preset); install micro with winget install --exact --id zyedidia.micro, then retry"
 }
 
 function Get-EditorProcessInfo {

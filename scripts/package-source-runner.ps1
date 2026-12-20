@@ -255,35 +255,39 @@ function Get-NpmPackageScope {
     $null
 }
 
-function Get-NpmGlobalExecutionContext {
-    param([Parameter(Mandatory)] [string] $NpmCommandPath)
+function Get-NativeNpmCommandPath {
+    if (-not [IO.Path]::IsPathFullyQualified($env:ProgramFiles)) { throw 'ProgramFiles is unavailable' }
+    Join-Path $env:ProgramFiles 'nodejs\npm.cmd'
+}
 
+function Get-NpmGlobalExecutionContext {
+    param([string] $NpmCommandPath = (Get-NativeNpmCommandPath))
+
+    if ($NpmCommandPath -ne (Get-NativeNpmCommandPath)) {
+        throw "expected npm from the system Node.js installation, not $NpmCommandPath"
+    }
     $npmDirectory = Split-Path -Parent $NpmCommandPath
     $nodeExecutable = Join-Path $npmDirectory 'node.exe'
-    $npmPrefixScript = Join-Path $npmDirectory 'node_modules\npm\bin\npm-prefix.js'
     $npmCli = Join-Path $npmDirectory 'node_modules\npm\bin\npm-cli.js'
-    foreach ($requiredPath in $nodeExecutable, $npmPrefixScript, $npmCli) {
+    foreach ($requiredPath in $nodeExecutable, $NpmCommandPath, $npmCli) {
         if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
-            throw "unsupported npm wrapper layout; expected repo-managed Scoop Node files beside $NpmCommandPath"
+            throw "incomplete system Node.js installation; missing $requiredPath"
         }
     }
-    $prefixOutput = @(& $nodeExecutable $npmPrefixScript 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $prefixOutput) {
-        $prefixCli = Join-Path (([string] $prefixOutput[-1]).Trim()) 'node_modules\npm\bin\npm-cli.js'
-        if (Test-Path -LiteralPath $prefixCli -PathType Leaf) { $npmCli = $prefixCli }
-    }
 
-    $rootOutput = @(& $NpmCommandPath root -g 2>$null)
+    # npm.cmd can redirect to an unrelated CLI under the configured global
+    # prefix. Probe with the same bundled Node/CLI pair used for installation.
+    $rootOutput = @(& $nodeExecutable $npmCli root -g 2>$null)
     if ($LASTEXITCODE -ne 0 -or -not $rootOutput) { throw 'cannot resolve global npm root' }
     $npmRoot = ([string] $rootOutput[-1]).Trim()
-    $cacheOutput = @(& $NpmCommandPath config get cache 2>$null)
+    $cacheOutput = @(& $nodeExecutable $npmCli config get cache 2>$null)
     $npmCache = if ($LASTEXITCODE -eq 0 -and $cacheOutput) { ([string] $cacheOutput[-1]).Trim() } else { '' }
     $configValues = @{}
     foreach ($key in @(
         'proxy', 'https-proxy', 'noproxy', 'cafile', 'cert', 'key', 'strict-ssl',
         'ignore-scripts', 'foreground-scripts', 'script-shell', 'engine-strict', 'legacy-peer-deps'
     )) {
-        $valueOutput = @(& $NpmCommandPath config get $key 2>$null)
+        $valueOutput = @(& $nodeExecutable $npmCli config get $key 2>$null)
         if ($LASTEXITCODE -eq 0 -and $valueOutput) {
             $value = ([string] $valueOutput[-1]).Trim()
             if ($value -and $value -notin @('null', 'undefined')) { $configValues[$key] = $value }

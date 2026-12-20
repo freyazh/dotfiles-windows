@@ -7,7 +7,7 @@
 # $XDG_CACHE_HOME/pwsh-init so a warm shell dot-sources a static file instead of
 # cold-spawning the binary on every start — the dominant pwsh-startup cost on a
 # fresh box (each spawn is a process launch + Defender scan). The cache
-# auto-regenerates when the tool's exe timestamp changes (e.g. a scoop upgrade).
+# auto-regenerates when the tool's exe timestamp changes (e.g. a WinGet upgrade).
 # Callers backed by a multi-file checkout can also supply a revision stamp, so
 # changing scripts behind a stable launcher invalidates the cache. Delete
 # ~/.cache/pwsh-init to force a rebuild.
@@ -25,6 +25,7 @@ function Import-CachedInit {
     $cacheFile = Join-Path $cacheDir "$Name.ps1"
     $stampFile = "$cacheFile.stamp"
     try { $exeStamp = (Get-Item -LiteralPath $cmd.Source).LastWriteTimeUtc.Ticks.ToString() } catch { $exeStamp = '' }
+    if ($Name -in @('starship', 'zoxide')) { $exeStamp = "$($cmd.Source)|$exeStamp" }
     $stamp = if ($RevisionStamp) { "$exeStamp|$RevisionStamp" } else { $exeStamp }
     $fresh = (Test-Path -LiteralPath $cacheFile) -and (Test-Path -LiteralPath $stampFile) -and
              ((Get-Content -LiteralPath $stampFile -Raw -ErrorAction SilentlyContinue).Trim() -eq $stamp)
@@ -66,14 +67,14 @@ Import-CachedInit -Name 'starship' -Exe 'starship' -Generate { starship init pow
 # zoxide — smarter cd (rebinds `cd` to `z`)
 Import-CachedInit -Name 'zoxide' -Exe 'zoxide' -Generate { zoxide init powershell --cmd cd }
 
-# Runtimes (node/bun/go/rust/ruby) are native via scoop and Python via uv — no
+# Runtimes (node/bun/go/rust/ruby) are native via WinGet and Python via uv — no
 # mise on Windows (its activate/shims are unreliable here). See docs/rationale.
 
 # atuin — SQLite shell history with fuzzy search (Ctrl+R)
 Import-CachedInit -Name 'atuin' -Exe 'atuin' -Generate { atuin init powershell }
 
 # fzf — fuzzy finder + PSFzf key bindings (Ctrl+t files, Ctrl+r history)
-if (Get-Command fzf -ErrorAction SilentlyContinue) {
+if ($env:DOTFILES_DISABLE_FZF -notmatch '^(1|true|yes|on)$' -and (Get-Command fzf -ErrorAction SilentlyContinue)) {
     $env:FZF_DEFAULT_OPTS = '--height 40% --layout=reverse --border'
     if (Get-Command fd -ErrorAction SilentlyContinue) {
         $env:FZF_DEFAULT_COMMAND = 'fd --hidden --strip-cwd-prefix --exclude .git'
@@ -108,16 +109,7 @@ Import-CachedInit -Name 'dev-cli' -Exe $devCliExe -RetainScope -Generate {
     (& $devCliExe completion powershell) -replace "-CommandName 'dev'", "-CommandName 'dev-cli'"
 }
 
-# translate — cobra tab-completion for the terminal translator (opt-in
-# installPersonalTools; built by run_onchange_after_10_packages). The pwsh
-# counterpart of the parent repo's scripts/generate_completions.sh entry.
-Import-CachedInit -Name 'translate' -Exe 'translate' -RetainScope -Generate { translate completion powershell }
-
-# Installed personal tools use retained Cobra completion scopes. No downloads.
-Import-CachedInit -Name 'lazychezmoi' -Exe 'lazychezmoi' -RetainScope -Generate { lazychezmoi completion powershell }
-Import-CachedInit -Name 'lazyclash' -Exe 'lazyclash' -RetainScope -Generate { lazyclash completion powershell }
-Import-CachedInit -Name 'lazymlflow' -Exe 'lazymlflow' -RetainScope -Generate { lazymlflow completion powershell }
-Import-CachedInit -Name 'lazypueue' -Exe 'lazypueue' -RetainScope -Generate { lazypueue completion powershell }
+# Never run completion generators from unmanaged personal-tool copies at startup.
 
 # pia — PowerShell completion for commands, flags, and Git-managed combo IDs.
 # The launcher itself rarely changes, so include the checkout commit in the

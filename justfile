@@ -1,4 +1,4 @@
-# Windows dotfiles task runner. Install with: scoop install just
+# Windows dotfiles task runner. Install with: winget install --exact --id Casey.Just
 # Recipes run under PowerShell 7.
 set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
 set shell := ["pwsh", "-NoLogo", "-Command"]
@@ -23,18 +23,13 @@ update:
 edit FILE:
     chezmoi edit {{FILE}}
 
-# upgrade CLI tools (scoop)
-upgrade-scoop:
-    scoop update
-    scoop update *
-
 # Upgrade Yazi plugins declared in ~/.config/yazi/package.toml. The latest
-# git.yazi needs a matched yazi/ya >= 26.8.15; upgrade the Scoop package first.
+# git.yazi needs a matched yazi/ya >= 26.8.15; upgrade the WinGet package first.
 upgrade-yazi-plugins:
-    scoop update yazi; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    winget upgrade --source winget --exact --id sxyazi.yazi; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $env:YAZI_CONFIG_HOME = Join-Path $HOME '.config\yazi'; ya pkg upgrade
 
-# upgrade GUI apps (winget)
+# Explicitly upgrade installed WinGet packages; never called during migration.
 upgrade-winget:
     winget upgrade --all --accept-source-agreements --accept-package-agreements
 
@@ -64,14 +59,10 @@ upgrade-dev:
     pwsh -NoProfile -File ./scripts/upgrade-windows-cli.ps1 -Name dev-cli
 
 # upgrade everything
-upgrade: upgrade-scoop upgrade-winget
+upgrade: upgrade-winget
 
-# Deliberately NOT part of `just upgrade`: on a box without installTranslate this
-# would install rather than upgrade. (`just upgrade-scoop` does cover it once
-# installed — this recipe is the targeted version.)
-# upgrade the translate CLI from the daviddwlee84 scoop bucket
 upgrade-translate:
-    scoop update translate
+    throw 'No approved translate package source; contact IT.'
 
 # Verified official-installer Herdr update plus binary-matched global skill refresh.
 # Run outside Herdr after detaching; restart Herdr deliberately after completion.
@@ -109,7 +100,7 @@ wsl-dotfiles distro="Ubuntu-24.04":
 
 # install Hack Nerd Font machine-wide so Alacritty sees it (run from ELEVATED pwsh)
 install-fonts-machine-wide:
-    pwsh -NoProfile -File ./scripts/install-fonts-machine-wide.ps1
+    throw 'No approved Hack Nerd Font package. Request a machine-wide installation from IT.'
 
 # --- Windows-in-Docker test harness (x86-64 Linux + KVM host only) ---
 

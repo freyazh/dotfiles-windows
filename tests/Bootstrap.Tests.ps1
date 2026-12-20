@@ -44,7 +44,8 @@ Describe 'bootstrap script contract' {
     It 'keeps Windows PowerShell 5.1 compatibility and the canonical one-liner' {
         $source = Get-Content -Raw -LiteralPath $BootstrapPath
         (Get-Content -LiteralPath $BootstrapPath -TotalCount 1) | Should -BeExactly '#Requires -Version 5.1'
-        $source | Should -Match ([regex]::Escape('irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 | iex'))
+        $source | Should -Match ([regex]::Escape('irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 | iex'))
+        $source | Should -Not -Match 'Set-ExecutionPolicy|get\.scoop\.sh|config --global|reset --hard'
     }
 
     It 'loads functions without running bootstrap when dot-sourced' {
@@ -73,12 +74,25 @@ Describe 'bootstrap command resolution boundary' {
         }
     }
 
-    It 'allows an external script only when explicitly requested for Scoop' {
-        $externalScript = Join-Path $TestDrive 'bootstrap-scoop.ps1'
+    It 'rejects an external script as an application' {
+        $externalScript = Join-Path $TestDrive 'winget.ps1'
         Set-Content -LiteralPath $externalScript -Value 'exit 0'
 
         Resolve-BootstrapCommand $externalScript | Should -BeNullOrEmpty
-        Resolve-BootstrapCommand $externalScript -AllowExternalScript | Should -BeExactly $externalScript
+    }
+
+    It 'falls back to the WindowsApps alias and explains a missing App Installer' {
+        Mock Resolve-BootstrapCommand { $null }
+        $oldLocal = $env:LOCALAPPDATA
+        try {
+            $env:LOCALAPPDATA = $TestDrive
+            { Resolve-BootstrapWinget } | Should -Throw '*winget*App Installer*'
+            $aliasPath = Join-Path $TestDrive 'Microsoft\WindowsApps\winget.exe'
+            New-Item -Path $aliasPath -ItemType File -Force | Out-Null
+            Resolve-BootstrapWinget | Should -BeExactly $aliasPath
+        } finally {
+            $env:LOCALAPPDATA = $oldLocal
+        }
     }
 }
 
@@ -87,10 +101,6 @@ Describe 'unattended bootstrap parameter validation' {
         Mock Info {}
         Mock Ok {}
         Mock Assert-UnattendedFreshState {}
-        Mock Get-ExecutionPolicy { 'Bypass' }
-        Mock Set-ExecutionPolicy {}
-        Mock Initialize-Scoop {}
-        Mock Initialize-GitForScoop {}
         Mock Install-BaselineTools {}
         Mock Update-BootstrapPath {}
         Mock Get-RequiredPwshRuntime {
@@ -119,10 +129,6 @@ Describe 'unattended bootstrap parameter validation' {
 
         Should -Invoke Info -Times 0 -Exactly
         Should -Invoke Assert-UnattendedFreshState -Times 0 -Exactly
-        Should -Invoke Get-ExecutionPolicy -Times 0 -Exactly
-        Should -Invoke Set-ExecutionPolicy -Times 0 -Exactly
-        Should -Invoke Initialize-Scoop -Times 0 -Exactly
-        Should -Invoke Initialize-GitForScoop -Times 0 -Exactly
         Should -Invoke Install-BaselineTools -Times 0 -Exactly
         Should -Invoke Update-BootstrapPath -Times 0 -Exactly
         Should -Invoke Get-RequiredPwshRuntime -Times 0 -Exactly
@@ -161,9 +167,6 @@ Describe 'unattended fresh-state preflight' {
     It 'rejects an existing config before resolving chezmoi or causing effects' {
         Set-Content -LiteralPath $env:CHEZMOI_CONFIG_FILE -Value '[data]'
         Mock Info {}
-        Mock Get-ExecutionPolicy { 'Bypass' }
-        Mock Initialize-Scoop {}
-        Mock Initialize-GitForScoop {}
         Mock Install-BaselineTools {}
         Mock Resolve-BootstrapCommand { throw 'must not resolve after config match' }
 
@@ -172,9 +175,6 @@ Describe 'unattended fresh-state preflight' {
         } | Should -Throw '*fresh chezmoi state*interactive chezmoi init*'
 
         Should -Invoke Info -Times 0 -Exactly
-        Should -Invoke Get-ExecutionPolicy -Times 0 -Exactly
-        Should -Invoke Initialize-Scoop -Times 0 -Exactly
-        Should -Invoke Initialize-GitForScoop -Times 0 -Exactly
         Should -Invoke Install-BaselineTools -Times 0 -Exactly
         Should -Invoke Resolve-BootstrapCommand -Times 0 -Exactly
     }
@@ -187,9 +187,6 @@ Describe 'unattended fresh-state preflight' {
         Mock Resolve-BootstrapCommand { 'C:\tools\chezmoi.exe' }
         Mock Get-ChezmoiSourcePath { $sourcePath }
         Mock Info {}
-        Mock Get-ExecutionPolicy { 'Bypass' }
-        Mock Initialize-Scoop {}
-        Mock Initialize-GitForScoop {}
         Mock Install-BaselineTools {}
 
         {
@@ -197,46 +194,76 @@ Describe 'unattended fresh-state preflight' {
         } | Should -Throw '*existing source*interactive chezmoi init*'
 
         Should -Invoke Resolve-BootstrapCommand -Times 1 -Exactly -ParameterFilter {
-            $CommandName -eq 'chezmoi' -and -not $AllowExternalScript
+            $CommandName -eq 'chezmoi'
         }
         Should -Invoke Info -Times 0 -Exactly
-        Should -Invoke Get-ExecutionPolicy -Times 0 -Exactly
-        Should -Invoke Initialize-Scoop -Times 0 -Exactly
-        Should -Invoke Initialize-GitForScoop -Times 0 -Exactly
         Should -Invoke Install-BaselineTools -Times 0 -Exactly
     }
 }
 
-Describe 'baseline PowerShell installation policy' {
-    BeforeEach {
-        $script:ScoopCalls = [System.Collections.Generic.List[object]]::new()
-        Mock Info {}
-        Mock Invoke-Scoop { $script:ScoopCalls.Add(@($ScoopArgs)) }
+Describe 'baseline winget installation policy' {
+    BeforeAll {
+        function Invoke-FakeWinget {
+            $script:WingetCalls.Add(@($args))
+            $global:LASTEXITCODE = $script:WingetExit
+        }
     }
 
-    It 'refreshes metadata before installing the current stable pwsh package when missing' {
-        Mock Resolve-BootstrapCommand {
-            if ($CommandName -eq 'pwsh') { return $null }
-            return "C:\fake\$CommandName.exe"
+    BeforeEach {
+        $script:OriginalExit = $global:LASTEXITCODE
+        $script:WingetExit = 0
+        $script:WingetCalls = [System.Collections.Generic.List[object]]::new()
+        $script:RefreshCount = 0
+        Mock Info {}
+        Mock Resolve-BootstrapWinget { 'Invoke-FakeWinget' }
+        Mock Update-BootstrapPath { $script:RefreshCount++ }
+        Mock Test-BaselineCommand { $false }
+    }
+
+    AfterEach {
+        $global:LASTEXITCODE = $script:OriginalExit
+    }
+
+    It 'installs exact IDs from winget and rechecks each command after refreshing PATH' {
+        Mock Test-BaselineCommand {
+            $names = @('git', '7z', 'pwsh', 'chezmoi', 'uv')
+            $index = $names.IndexOf($CommandName)
+            return $index -ge 0 -and $index -lt $script:RefreshCount
         }
 
         Install-BaselineTools
 
-        Should -Invoke Invoke-Scoop -Times 3 -Exactly
-        $script:ScoopCalls | Should -HaveCount 3
-        Assert-ArgumentList -Actual $script:ScoopCalls[0] -Expected @('update')
-        Assert-ArgumentList -Actual $script:ScoopCalls[1] -Expected @('install', '7zip')
-        Assert-ArgumentList -Actual $script:ScoopCalls[2] -Expected @('install', 'pwsh')
+        $ids = @('Git.Git', '7zip.7zip', 'Microsoft.PowerShell', 'twpayne.chezmoi', 'astral-sh.uv')
+        $script:WingetCalls | Should -HaveCount 5
+        for ($i = 0; $i -lt $ids.Count; $i++) {
+            Assert-ArgumentList -Actual $script:WingetCalls[$i] -Expected @(
+                'install', '--id', $ids[$i], '--exact', '--source', 'winget', '--no-upgrade',
+                '--silent', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'
+            )
+        }
     }
 
-    It 'does not update metadata or upgrade an existing pwsh installation' {
-        Mock Resolve-BootstrapCommand { "C:\fake\$CommandName.exe" }
+    It 'does not require winget or upgrade anything when commands already resolve' {
+        Mock Test-BaselineCommand { $true }
 
         Install-BaselineTools
 
-        Should -Invoke Invoke-Scoop -Times 1 -Exactly
-        $script:ScoopCalls | Should -HaveCount 1
-        Assert-ArgumentList -Actual $script:ScoopCalls[0] -Expected @('install', '7zip')
+        Should -Invoke Resolve-BootstrapWinget -Times 0 -Exactly
+        $script:WingetCalls | Should -HaveCount 0
+    }
+
+    It 'stops when winget fails or omits an exit code: <Code>' -ForEach @(
+        @{ Code = 42 }, @{ Code = $null }
+    ) {
+        $script:WingetExit = $Code
+        { Install-BaselineTools } | Should -Throw "*Git.Git failed*exit $Code*"
+        Should -Invoke Update-BootstrapPath -Times 0 -Exactly
+    }
+
+    It 'rejects a successful install that leaves uv missing' {
+        Mock Test-BaselineCommand { $CommandName -ne 'uv' }
+        { Install-BaselineTools } | Should -Throw '*uv not found*astral-sh.uv*'
+        $script:WingetCalls | Should -HaveCount 1
     }
 }
 
@@ -324,14 +351,14 @@ Describe 'PowerShell runtime validation' {
     It 'reports a successfully launched PowerShell Core 7 runtime' {
         Mock Invoke-PwshProbeProcess { New-PwshProbeResult -Edition Core -Major 7 -Version '7.5.2' }
 
-        $runtime = Get-PwshRuntime -Path 'C:\scoop\shims\pwsh.exe'
+        $runtime = Get-PwshRuntime -Path 'C:\tools\pwsh.exe'
 
-        $runtime.Path | Should -BeExactly 'C:\scoop\shims\pwsh.exe'
+        $runtime.Path | Should -BeExactly 'C:\tools\pwsh.exe'
         $runtime.PSEdition | Should -BeExactly 'Core'
         $runtime.Major | Should -Be 7
         $runtime.Version | Should -BeExactly '7.5.2'
         Should -Invoke Invoke-PwshProbeProcess -Times 1 -Exactly -ParameterFilter {
-            $Path -eq 'C:\scoop\shims\pwsh.exe'
+            $Path -eq 'C:\tools\pwsh.exe'
         }
     }
 
@@ -412,9 +439,6 @@ exit 0
         Mock Info {}
         Mock Ok {}
         Mock Assert-UnattendedFreshState {}
-        Mock Get-ExecutionPolicy { 'Bypass' }
-        Mock Initialize-Scoop {}
-        Mock Initialize-GitForScoop {}
         Mock Install-BaselineTools {}
         Mock Update-BootstrapPath {}
         Mock Get-RequiredPwshRuntime { throw 'pwsh validation failed' }
@@ -430,67 +454,6 @@ exit 0
     }
 }
 
-Describe 'Scoop retry behavior' {
-    BeforeEach {
-        $script:ScoopAttempt = 0
-        $script:ScoopArguments = [System.Collections.Generic.List[object]]::new()
-        Mock Info {}
-        Mock Reset-ScoopRepos {}
-    }
-
-    It 'accepts an explicit immediate-success result without retrying' {
-        Mock Invoke-ScoopAttempt {
-            $script:ScoopArguments.Add(@($ScoopArgs))
-            [pscustomobject]@{ ExitCode = 0 }
-        }
-
-        { Invoke-Scoop install pwsh } | Should -Not -Throw
-
-        Should -Invoke Invoke-ScoopAttempt -Times 1 -Exactly
-        Should -Invoke Reset-ScoopRepos -Times 0 -Exactly
-        Assert-ArgumentList -Actual $script:ScoopArguments[0] -Expected @('install', 'pwsh')
-    }
-
-    It 'rejects an omitted attempt result instead of defaulting to success' {
-        Mock Invoke-ScoopAttempt { $null }
-
-        { Invoke-Scoop install pwsh } | Should -Throw '*no exit-code result*'
-
-        Should -Invoke Invoke-ScoopAttempt -Times 1 -Exactly
-        Should -Invoke Reset-ScoopRepos -Times 0 -Exactly
-    }
-
-    It 'retries once after resetting repositories' {
-        Mock Invoke-ScoopAttempt {
-            $script:ScoopArguments.Add(@($ScoopArgs))
-            $exitCode = if ($script:ScoopAttempt -eq 0) { 1 } else { 0 }
-            $script:ScoopAttempt++
-            [pscustomobject]@{ ExitCode = $exitCode }
-        }
-
-        { Invoke-Scoop install pwsh } | Should -Not -Throw
-
-        Should -Invoke Invoke-ScoopAttempt -Times 2 -Exactly
-        Should -Invoke Reset-ScoopRepos -Times 1 -Exactly
-        $script:ScoopArguments | Should -HaveCount 2
-        Assert-ArgumentList -Actual $script:ScoopArguments[0] -Expected @('install', 'pwsh')
-        Assert-ArgumentList -Actual $script:ScoopArguments[1] -Expected @('install', 'pwsh')
-    }
-
-    It 'terminates when the retry also fails' {
-        Mock Invoke-ScoopAttempt {
-            $script:ScoopAttempt++
-            [pscustomobject]@{ ExitCode = 42 }
-        }
-
-        { Invoke-Scoop install pwsh } | Should -Throw '*failed after retry*exit 42*'
-
-        Should -Invoke Invoke-ScoopAttempt -Times 2 -Exactly
-        Should -Invoke Reset-ScoopRepos -Times 1 -Exactly
-        $script:ScoopAttempt | Should -Be 2
-    }
-}
-
 Describe 'local script-body entry regression' {
     It 'does nothing when dot-sourced and runs with no arguments through IEX using external fakes' {
         $fakeBin = Join-Path $TestDrive 'bootstrap-fake-bin'
@@ -501,16 +464,14 @@ Describe 'local script-body entry regression' {
 
         if ($IsWindows) {
             $fakeCommands = @{
-                'scoop.cmd' = @'
+                'winget.cmd' = @'
 @echo off
->>"%BOOTSTRAP_CAPTURE%" echo scoop^|%*
-exit /b 0
+>>"%BOOTSTRAP_CAPTURE%" echo winget^|%*
+exit /b 1
 '@
-                'git.cmd' = @'
-@echo off
-if /I "%~1"=="config" echo input
-exit /b 0
-'@
+                'git.cmd' = 'exit /b 1'
+                '7z.cmd' = 'exit /b 1'
+                'uv.cmd' = 'exit /b 1'
                 'pwsh.cmd' = @'
 @echo off
 >>"%BOOTSTRAP_CAPTURE%" echo pwsh^|probe
@@ -533,16 +494,14 @@ exit /b 0
             }
         } else {
             $fakeCommands = @{
-                'scoop' = @'
+                'winget' = @'
 #!/bin/sh
-printf 'scoop|%s\n' "$*" >> "$BOOTSTRAP_CAPTURE"
-exit 0
+printf 'winget|%s\n' "$*" >> "$BOOTSTRAP_CAPTURE"
+exit 1
 '@
-                'git' = @'
-#!/bin/sh
-if [ "$1" = "config" ]; then printf 'input\n'; fi
-exit 0
-'@
+                'git' = "#!/bin/sh`nexit 1"
+                '7z' = "#!/bin/sh`nexit 1"
+                'uv' = "#!/bin/sh`nexit 1"
                 'pwsh' = @'
 #!/bin/sh
 printf 'pwsh|probe\n' >> "$BOOTSTRAP_CAPTURE"
@@ -573,12 +532,11 @@ exit 0
 $bootstrap = '__BOOTSTRAP_PATH__'
 $env:PATH = '__FAKE_BIN__' + [IO.Path]::PathSeparator + $env:PATH
 $env:USERPROFILE = '__FAKE_HOME__'
-$env:SCOOP = Join-Path $env:USERPROFILE 'scoop-does-not-exist'
+$env:LOCALAPPDATA = $env:USERPROFILE
 $env:BOOTSTRAP_CAPTURE = '__CAPTURE_PATH__'
 $env:BOOTSTRAP_MISSING_SOURCE = '__MISSING_SOURCE__'
 Remove-Item Env:XDG_CONFIG_HOME, Env:CHEZMOI_CONFIG_FILE -ErrorAction SilentlyContinue
 
-function global:Get-ExecutionPolicy { 'Bypass' }
 function global:Set-ExecutionPolicy { throw 'Set-ExecutionPolicy must not run in this harness' }
 
 $afterDotSource = & {
@@ -614,9 +572,9 @@ $result = [ordered]@{
         $resultLine | Should -HaveCount 1 -Because ($output -join "`n")
         $result = $resultLine[0].Substring('__BOOTSTRAP_TEST_RESULT__'.Length) | ConvertFrom-Json
         $result.AfterDotSource | Should -Be 0
-        @($result.Calls | Where-Object { $_ -like 'scoop|*' }) | Should -Not -BeNullOrEmpty
+        @($result.Calls | Where-Object { $_ -like 'winget|*' }) | Should -HaveCount 0
         @($result.Calls | Where-Object { $_ -like 'pwsh|*' }) | Should -HaveCount 1
         @($result.Calls | Where-Object { $_ -eq 'chezmoi|source-path' }) | Should -HaveCount 1
-        @($result.Calls | Where-Object { $_ -like 'chezmoi|init *' }) | Should -HaveCount 1
+        $result.Calls | Should -Contain 'chezmoi|init --apply --branch main freyazh/dotfiles-windows'
     }
 }
