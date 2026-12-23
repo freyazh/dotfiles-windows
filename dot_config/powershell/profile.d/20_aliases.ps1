@@ -18,11 +18,16 @@ function Test-ListingTool([string]$Name) {
 }
 if (Test-ListingTool eza) {
     Set-Variable DotfilesManagedLs -Scope Global -Value $true
-    function global:ll { eza -l  --icons --git @args }
-    function global:la { eza -la --icons --git @args }
-    function global:lt { eza --tree --level=2 --icons @args }
+    # With redirected stdin, eza needs an explicit directory for a bare listing.
+    function global:Invoke-DotfilesListing([string[]]$Options, [object[]]$Arguments) {
+        if (!$Arguments.Count) { $Arguments = @('.') }
+        eza --icons=always @Options @Arguments
+    }
+    function global:ll { Invoke-DotfilesListing @('-l', '--git') $args }
+    function global:la { Invoke-DotfilesListing @('-la', '--git') $args }
+    function global:lt { Invoke-DotfilesListing @('--tree', '--level=2') $args }
     Remove-Item Alias:ls -ErrorAction SilentlyContinue
-    function global:ls { eza --icons @args }
+    function global:ls { Invoke-DotfilesListing @() $args }
 } elseif (Get-Variable DotfilesManagedLs -Scope Global -ErrorAction SilentlyContinue) {
     Remove-Variable DotfilesManagedLs -Scope Global
     Set-Alias -Name ls -Value Get-ChildItem -Scope Global

@@ -54,6 +54,29 @@ if ($PSVersionTable.PSVersion.Major -ne 5 -or -not (Get-Command Get-PwshRuntime)
 }
 
 Describe 'profile function-scoped reloads' {
+    It 'passes a directory or the original file arguments to eza after reload' {
+        $aliases = (Join-Path $script:Repo 'dot_config/powershell/profile.d/20_aliases.ps1').Replace("'", "''")
+        $probe = @'
+function Get-Command {
+    if ($args[0] -eq 'eza') { return @{ Source = 'eza' } }
+}
+function eza {
+    if ($args[0] -eq '--version') { Set-Variable LASTEXITCODE -Scope Global -Value 0; return }
+    $args
+}
+function Import-FixtureProfile { . '__ALIASES__' }
+Import-FixtureProfile
+foreach ($command in 'ls','ll','la','lt') {
+    $bare = @(& $command)
+    $named = @(& $command 'a b' 'c')
+    if ($bare[-1] -ne '.' -or $named -contains '--icons' -or
+        $named[-2] -ne 'a b' -or $named[-1] -ne 'c') { exit 1 }
+}
+'@.Replace('__ALIASES__', $aliases)
+        & (Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })) -NoProfile -NonInteractive -Command $probe
+        $LASTEXITCODE | Should -Be 0
+    }
+
     It 'retains basic helpers and dynamic Git shortcuts outside reload/cas/cau scope' {
         $aliases = (Join-Path $script:Repo 'dot_config/powershell/profile.d/20_aliases.ps1').Replace("'", "''")
         $git = (Join-Path $script:Repo 'dot_config/powershell/profile.d/21_git.ps1').Replace("'", "''")
