@@ -92,7 +92,7 @@ Describe 'Rime package and deploy integration' {
     }
 
     It 'uses resolver-owned paths and retains Traditional registration' {
-        $package | Should -Match "winget install --id Rime\.Weasel -e --silent --custom '/T'"
+        $package | Should -Match "winget install --id Rime\.Weasel -e --source winget --no-upgrade --silent --custom '/T'"
         $package | Should -Match '& \$installation\.SetupPath /lt'
         $package | Should -Match '& \$installation\.SetupPath /toggleascii'
         $package | Should -Not -Match "Join-Path.+WeaselSetup\.exe"
