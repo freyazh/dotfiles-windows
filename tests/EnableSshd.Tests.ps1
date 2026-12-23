@@ -514,6 +514,7 @@ Describe 'OpenSSH installation source selection' {
     }
 
     It 'requires the exact service executable to identify as OpenSSH for Windows' {
+        Mock Test-OpenSshMachineFile { $true }
         Mock Get-SshdServiceInfo {
             [pscustomobject]@{
                 Exists = $true; Status = 'Running'; StartType = 'Automatic'; ProcessId = 4321
@@ -534,6 +535,18 @@ Describe 'OpenSSH installation source selection' {
         $result.ExecutablePath | Should -BeExactly 'C:\Program Files\OpenSSH\sshd.exe'
         $result.ConfigPath | Should -BeExactly 'D:\ssh\custom.conf'
         $result.ProductVersion | Should -BeExactly '9.5.0.0'
+    }
+
+    It 'preserves but never validates a user-managed service as a machine installation' {
+        Mock Get-SshdServiceInfo {
+            [pscustomobject]@{ Exists = $true; PathName = 'C:\Users\tester\scoop\apps\openssh\current\sshd.exe' }
+        }
+        Mock Test-Path { $true }
+        Mock Get-SshdExecutableInfo { [pscustomobject]@{ IsMicrosoftOpenSsh = $true } }
+        $installation = Get-SshdInstallation
+        $installation.ExistingSourcePresent | Should -BeTrue
+        $installation.UsableExisting | Should -BeFalse
+        Should -Invoke Get-SshdExecutableInfo -Times 0 -Exactly
     }
 
     It 'does not pair an unidentifiable or Cygwin service with a known OpenSSH file' {
@@ -571,103 +584,62 @@ Describe 'OpenSSH installation source selection' {
 
 Describe 'real PowerShell 7 executable resolution' {
     BeforeEach {
-        $script:OldScoop = $env:SCOOP
-        $script:OldProgramFiles = $env:ProgramFiles
-        $env:SCOOP = 'C:\CustomScoop'
-        $env:ProgramFiles = 'C:\Program Files'
-        Mock Get-Command { $null } -ParameterFilter { $Name -in @('pwsh.exe', 'pwsh') }
+        Mock Test-OpenSshMachineFile { $Path -eq 'C:\Program Files\PowerShell\7\pwsh.exe' }
+        Mock Get-Command {
+            [pscustomobject]@{ Source = 'C:\Users\tester\bin\pwsh.exe' }
+        } -ParameterFilter { $Name -in @('pwsh.exe', 'pwsh') }
         Mock Get-PwshRuntimeInfo {
             [pscustomobject]@{ Path = $Path; Edition = 'Core'; Version = [version]'7.5.2'; Valid = $true }
         }
     }
 
-    AfterEach {
-        $env:SCOOP = $script:OldScoop
-        $env:ProgramFiles = $script:OldProgramFiles
-    }
-
-    It 'permits the real Scoop executable only as a user-scoped fallback' {
-        Mock Test-Path { $LiteralPath -eq 'C:\CustomScoop\apps\pwsh\current\pwsh.exe' }
-
-        $result = Resolve-PwshExecutable
-
-        $result.Source | Should -BeExactly 'Scoop'
-        $result.Path | Should -BeExactly 'C:\CustomScoop\apps\pwsh\current\pwsh.exe'
-        $result.UserScoped | Should -BeTrue
-    }
-
-    It 'prefers machine-wide MSI when both MSI and Scoop are valid' {
-        Mock Test-Path {
-            $LiteralPath -in @(
-                'C:\Program Files\PowerShell\7\pwsh.exe',
-                'C:\CustomScoop\apps\pwsh\current\pwsh.exe'
-            )
-        }
-
-        $result = Resolve-PwshExecutable
-
-        $result.Source | Should -BeExactly 'MSI'
-        $result.UserScoped | Should -BeFalse
-        Should -Invoke Get-PwshRuntimeInfo -Times 1 -Exactly -ParameterFilter {
-            $Path -eq 'C:\Program Files\PowerShell\7\pwsh.exe'
-        }
-    }
-
-    It 'reports the cross-account caveat for a user-scoped Scoop DefaultShell' {
-        $status = New-TestSshdStatus
-        $status.PwshUserScoped = $true
-
-        $text = (& { Write-OpenSshStatus -Status $status } *>&1 | Out-String)
-
-        $text | Should -Match 'user-scoped Scoop pwsh'
-        $text | Should -Match 'Other SSH accounts may not have permission'
-    }
-
-    It 'uses the PowerShell 7 MSI path when available' {
-        Mock Test-Path { $LiteralPath -eq 'C:\Program Files\PowerShell\7\pwsh.exe' }
-
+    It 'selects the machine MSI without probing PATH shadows' {
         $result = Resolve-PwshExecutable
 
         $result.Source | Should -BeExactly 'MSI'
         $result.Path | Should -BeExactly 'C:\Program Files\PowerShell\7\pwsh.exe'
         $result.UserScoped | Should -BeFalse
-    }
-
-    It 'uses a real PATH executable after Scoop and MSI paths' {
-        Mock Get-Command {
-            [pscustomobject]@{ Source = 'D:\Tools\pwsh.exe'; Path = 'D:\Tools\pwsh.exe' }
-        } -ParameterFilter { $Name -eq 'pwsh.exe' }
-        Mock Test-Path { $LiteralPath -eq 'D:\Tools\pwsh.exe' }
-
-        $result = Resolve-PwshExecutable
-
-        $result.Source | Should -BeExactly 'PATH'
-        $result.Path | Should -BeExactly 'D:\Tools\pwsh.exe'
-    }
-
-    It 'rejects a Scoop shim returned from PATH' {
-        Mock Get-Command {
-            [pscustomobject]@{
-                Source = 'C:\Users\tester\scoop\shims\pwsh.exe'
-                Path = 'C:\Users\tester\scoop\shims\pwsh.exe'
-            }
-        } -ParameterFilter { $Name -eq 'pwsh.exe' }
-        Mock Test-Path { $LiteralPath -eq 'C:\Users\tester\scoop\shims\pwsh.exe' }
-        Mock Get-PwshRuntimeInfo {
-            throw 'A rejected shim must never be launched.'
+        Should -Invoke Get-Command -Times 0 -Exactly -ParameterFilter { $Name -in @('pwsh.exe', 'pwsh') }
+        Should -Invoke Get-PwshRuntimeInfo -Times 1 -Exactly -ParameterFilter {
+            $Path -eq 'C:\Program Files\PowerShell\7\pwsh.exe'
         }
+    }
 
-        Resolve-PwshExecutable | Should -BeNullOrEmpty
+    It 'reports the machine prerequisite in check-only status' {
+        $status = New-TestSshdStatus
+        $status.PwshPath = $null
+
+        $text = (& { Write-OpenSshStatus -Status $status } *>&1 | Out-String)
+
+        $text | Should -Match 'machine-wide PowerShell Core 7\.4'
+    }
+
+    It 'never elevates an unmanaged fallback if the machine shell is missing or redirected' {
+        Mock Test-OpenSshMachineFile { $false }
+        Mock Test-Admin { $false }
+        Mock Test-SshSession { $false }
+        Mock Start-Process {}
+
+        $result = Invoke-OpenSshServerEntry -ScriptPath 'C:\src\enable-sshd.ps1'
+        $result.Ready | Should -BeFalse
         Should -Invoke Get-PwshRuntimeInfo -Times 0 -Exactly
+        Should -Invoke Start-Process -Times 0 -Exactly
     }
 
-    It 'rejects Windows PowerShell or a Core version below 7' {
-        Mock Test-Path { $LiteralPath -eq 'C:\Program Files\PowerShell\7\pwsh.exe' }
-        Mock Get-PwshRuntimeInfo {
-            [pscustomobject]@{ Path = $Path; Edition = 'Desktop'; Version = [version]'5.1'; Valid = $false }
-        }
-
+    It 'does not accept an invalid runtime as a machine shell' {
+        Mock Get-PwshRuntimeInfo { [pscustomobject]@{ Valid = $false } }
         Resolve-PwshExecutable | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'SSH runtime minimum' {
+    It 'checks the full edition and version in <Output>' -ForEach @(
+        @{ Output = 'Desktop|5.1'; Expected = $false }
+        @{ Output = 'Core|7.3.9'; Expected = $false }
+        @{ Output = 'Core|7.4.0'; Expected = $true }
+    ) {
+        Mock Invoke-NativeExecutable { [pscustomobject]@{ ExitCode = 0; Output = $Output } }
+        (Get-PwshRuntimeInfo -Path 'C:\Program Files\PowerShell\7\pwsh.exe').Valid | Should -Be $Expected
     }
 }
 

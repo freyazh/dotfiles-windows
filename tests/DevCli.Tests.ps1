@@ -24,7 +24,7 @@ Describe 'dev-cli Windows install and Herdr alignment' {
         $package | Should -Match 'Install-WindowsCliRelease -Name dev-cli'
         $package | Should -Not -Match 'go install.*dev-cli'
         $herdrBlock = [regex]::Match($package, '(?s)\{\{ if \.installHerdr -\}\}(.*?)\{\{ end -\}\}').Groups[1].Value
-        $herdrBlock | Should -Match "Scoop-Install @\('go'\)"
+        $herdrBlock | Should -Match "Install-Tools @\('go'\)"
         $herdrBlock | Should -Match 'Install-HerdrPlus'
         $herdrBlock | Should -Not -Match 'Install-DevCli'
         $package | Should -Match 'Install-SelectedPersonalTools -Data'

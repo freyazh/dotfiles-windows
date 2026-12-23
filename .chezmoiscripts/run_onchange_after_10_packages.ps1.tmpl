@@ -1,7 +1,6 @@
 #Requires -Version 7.4
 #Requires -PSEdition Core
-# run_onchange_after_10_packages.ps1 — install the toolset with scoop (CLI) +
-# winget (GUI). Idempotent: only missing packages are installed. This script is
+# WinGet CLI and GUI packages. Idempotent: only missing packages are installed. This script is
 # the SINGLE SOURCE OF TRUTH for what gets installed; re-runs whenever the
 # rendered content (i.e. any toggle below) changes.
 #
@@ -72,7 +71,6 @@ function Register-Failure($what) { $script:Failures.Add($what); Write-Warning "F
 # no-admin detached-daemon fallback use the same readiness checks.
 {{ include "scripts/pueue-bootstrap.ps1" | replace "#Requires -PSEdition Core" "# Core edition is required by the enclosing script." }}
 
-# --- scoop -----------------------------------------------------------------
 function Test-Admin {
     # $true when this pwsh is running elevated (member of the Administrators role).
     try {
@@ -81,100 +79,14 @@ function Test-Admin {
     } catch { $false }
 }
 
-function Ensure-Scoop {
-    if (-not (Have scoop)) {
-        # get.scoop.sh returns install.ps1's text. Piping it to Invoke-Expression
-        # works in a normal console, but an ELEVATED one is refused ("Running the
-        # installer as administrator is disabled by default") unless -RunAsAdmin is
-        # passed. Some dev boxes always open the shell as admin, so detect that and
-        # forward the flag. We build a scriptblock from the fetched text so we can
-        # pass args -- equivalent to `iex "& {$(irm get.scoop.sh)} -RunAsAdmin"`.
-        $installer = [scriptblock]::Create((Invoke-RestMethod get.scoop.sh))
-        if (Test-Admin) {
-            Info 'scoop not found — installing (elevated console: passing -RunAsAdmin)'
-            & $installer -RunAsAdmin
-        } else {
-            Info 'scoop not found — installing (user-scoped, no admin)'
-            & $installer
-        }
+{{ include "scripts/winget-tools.ps1" | replace "#Requires -PSEdition Core" "# Core edition is required by the enclosing script." }}
+$fzfEnabled = $env:DOTFILES_DISABLE_FZF -notmatch '^(1|true|yes|on)$'
+function Install-Tools([string[]]$Names) {
+    foreach ($name in $Names) {
+        if ($name -eq 'fzf' -and -not $fzfEnabled) { continue }
+        try { Install-WinGetTool -Name $name }
+        catch { Register-Failure "winget:$name ($_)" }
     }
-    # Scoop persists shims during installation, but this no-profile process began
-    # with an older PATH snapshot. Refresh before resolving `scoop` below.
-    Set-WindowsPathPrecedence
-    foreach ($b in 'main', 'extras', 'versions', 'nerd-fonts') {
-        scoop bucket add $b *> $null
-    }
-}
-
-function Get-ScoopInstalled {
-    try { return @((scoop export | ConvertFrom-Json).apps.name) } catch { return @() }
-}
-
-function Scoop-Install([string[]]$apps) {
-    if (-not $apps) { return }
-    # Wrap in @() so a lone survivor stays an array. Without it PowerShell
-    # unwraps a single match to a bare string, and `scoop install @missing`
-    # then splats it one CHARACTER per arg => "Couldn't find manifest for 'm'"
-    # when only "mise" was missing.
-    $missing = @($apps | Where-Object { ($_ -split '/')[-1] -notin (Get-ScoopInstalled) })
-    if (-not $missing) { Info 'scoop: all requested tools already present'; return }
-    Info "scoop install: $($missing -join ', ')"
-    try { scoop install @missing } catch { Write-Warning "scoop batch error: $_" }
-    # Manifests may persist direct app directories in addition to Scoop shims.
-    # Refresh before later npm/go/etc. lookups in this same no-profile process.
-    Set-WindowsPathPrecedence
-    # Anything still absent after the batch = failed (scoop keeps going past a bad one).
-    $after = Get-ScoopInstalled
-    foreach ($app in $missing) {
-        $name = ($app -split '/')[-1]
-        if ($name -notin $after) { Register-Failure "scoop:$name" }
-    }
-}
-
-function Show-UnmanagedPueueShadows {
-    [CmdletBinding()]
-    param(
-        [string[]]$LegacyRoots = @(
-            (Join-Path $HOME 'bin'),
-            (Join-Path $HOME '.local\bin')
-        )
-    )
-
-    # Pueue entered this repository through Scoop in 2026. Binaries in these
-    # older PATH locations are unmanaged: inspect exact paths only, and never
-    # execute, replace, or delete them (including during an elevated apply).
-    $shadows = [System.Collections.Generic.List[string]]::new()
-    foreach ($root in $LegacyRoots) {
-        foreach ($name in @('pueue.exe', 'pueued.exe')) {
-            $candidate = Join-Path $root $name
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                $shadows.Add($candidate)
-            }
-        }
-    }
-    if ($shadows.Count -eq 0) { return @() }
-
-    try {
-        $scoopClient = Resolve-PueueCommand -Name pueue -ScoopOnly
-        $scoopDaemon = Resolve-PueueCommand -Name pueued -ScoopOnly
-    } catch {
-        $scoopClient = $null
-        $scoopDaemon = $null
-    }
-    $samePrefix = $scoopClient -and $scoopDaemon -and
-        [string]::Equals(
-            (Split-Path -Parent $scoopClient),
-            (Split-Path -Parent $scoopDaemon),
-            [StringComparison]::OrdinalIgnoreCase
-        )
-    $shadowList = $shadows -join ', '
-    if ($samePrefix) {
-        $scoopPrefix = Split-Path -Parent $scoopClient
-        Write-Warning "Unmanaged Pueue PATH shadow(s) preserved: $shadowList. This repo will use the coherent Scoop current pair from '$scoopPrefix' internally; inspect the unmanaged files before removing them manually."
-    } else {
-        Write-Warning "Unmanaged Pueue PATH shadow(s) preserved: $shadowList. A coherent Scoop current pair is unavailable; the unmanaged files were not executed or changed."
-    }
-    return @($shadows)
 }
 
 # --- winget ----------------------------------------------------------------
@@ -183,11 +95,11 @@ function Winget-Install([string]$id) {
     winget list --id $id -e --accept-source-agreements *> $null
     if ($LASTEXITCODE -eq 0) { return }   # already installed
     Info "winget install $id"
-    winget install --id $id -e --silent --scope user `
+    winget install --id $id -e --source winget --no-upgrade --silent --scope user `
         --accept-source-agreements --accept-package-agreements 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) {
         # some packages don't support --scope user; retry machine scope.
-        winget install --id $id -e --silent `
+        winget install --id $id -e --source winget --no-upgrade --silent `
             --accept-source-agreements --accept-package-agreements 2>&1 | Out-Host
     }
     if ($LASTEXITCODE -ne 0) { Register-Failure "winget:$id" }
@@ -208,9 +120,7 @@ function Winget-InstallStore([string]$id) {
 
 # --- npm CLI agents --------------------------------------------------------
 function Npm-InstallGlobal([string[]]$pkgs) {
-    if (-not (Have npm)) { foreach ($p in $pkgs) { Register-Failure "npm:$p (npm unavailable)" }; return }
-    $npmExecutable = (Get-Command npm -CommandType Application | Select-Object -First 1).Source
-    try { $npm = Get-NpmGlobalExecutionContext -NpmCommandPath $npmExecutable }
+    try { $npm = Get-NpmGlobalExecutionContext }
     catch {
         foreach ($p in $pkgs) { Register-Failure "npm:$p (cannot resolve npm execution context)" }
         return
@@ -237,7 +147,7 @@ function Npm-InstallGlobal([string[]]$pkgs) {
 function Install-PiCodingAgent {
     $npmExecutable = Get-PiOwnedNpmCommandPath
     if (-not (Test-Path -LiteralPath $npmExecutable -PathType Leaf)) {
-        Register-Failure "npm:$script:PiCodingAgentPackage (owned Scoop npm unavailable)"
+        Register-Failure "npm:$script:PiCodingAgentPackage (native Node npm unavailable)"
         return
     }
     try {
@@ -292,7 +202,7 @@ function Install-DevCli {
 #
 # Requires go: the plugin's Windows build command is `go build -o bin/herdr-plus.exe .`
 # (its sh-based build is skipped on Windows). The Herdr stack installs Go;
-# keep the guard for a failed Scoop install or
+# keep the guard for a failed WinGet install or
 # a user removing Go between the two steps.
 # `--yes` accepts the interactive "Install this plugin? [y/N]" prompt. Keep it
 # after the repository argument: the Windows preview parses options in that order.
@@ -305,7 +215,7 @@ function Install-HerdrPlus {
     try { $installed = ((herdr plugin list 2>&1) -join "`n") -match 'cloudmanic\.herdr-plus' } catch { $installed = $false }
     if ($installed) { Info 'herdr-plus plugin already installed'; return }
     if (-not (Have go)) {
-        Register-Failure 'herdr-plus (needs go to build on Windows; scoop install go)'
+        Register-Failure 'herdr-plus (needs go to build on Windows; winget install --exact --id GoLang.Go)'
         return
     }
     Info 'herdr plugin install cloudmanic/herdr-plus (backs prefix+y / prefix+O)'
@@ -340,7 +250,7 @@ function Install-Weasel {
     if (-not $installation) {
         if (-not (Have winget)) { Register-Failure 'winget:Rime.Weasel (winget unavailable)'; return }
         Info 'winget install Rime.Weasel (machine scope — expect a UAC prompt)'
-        winget install --id Rime.Weasel -e --silent --custom '/T' `
+        winget install --id Rime.Weasel -e --source winget --no-upgrade --silent --custom '/T' `
             --accept-source-agreements --accept-package-agreements 2>&1 | Out-Host
         $installation = Resolve-WeaselInstallation
         if (-not $installation) { Register-Failure 'winget:Rime.Weasel (registry metadata or required executables missing)'; return }
@@ -358,46 +268,24 @@ function Install-Weasel {
 }
 
 # ===========================================================================
-Ensure-Scoop
-
 # Core CLI toolset — the shell baseline, always installed.
-Scoop-Install @(
+Install-Tools @(
     'git', 'gh', 'glab', '7zip', 'make', 'just',
     'starship', 'zoxide', 'fzf', 'fd', 'ripgrep', 'bat', 'eza', 'glow', 'jq',
-    'delta', 'lazygit', 'neovim', 'micro', 'yazi', 'btop', 'pueue', 'television', 'tlrc',
+    'delta', 'lazygit', 'neovim', 'micro', 'yazi', 'btop', 'television', 'tlrc',
     'uv', 'gnupg',
-    # Runtimes are NATIVE via scoop, not mise: mise's activate/shims are
-    # unreliable on Windows and it has no windows-arm64 bun build. node + bun
-    # here; Python via uv (below); go/rust/ruby under Extra runtimes.
-    # copilot-proxy needs bun/bunx.
     'nodejs-lts', 'bun',
-    # LazyVim pins nvim-treesitter to the `main` branch, which compiles parsers
-    # by shelling out to `tree-sitter build`. That CLI compiles via Rust's `cc`
-    # crate, which only knows MSVC / GCC / Clang -- NOT zig (only the retired
-    # `master` branch accepted zig). So the parser compiler must be a real gcc on
-    # PATH; zig here does nothing. scoop's `gcc` is nuwen MinGW-w64, amd64-only --
-    # which also matches the amd64 nvim (native on x64, x64-emulated on ARM64), so
-    # this ONE line covers both arches (previously gcc was ARM64-only). Plus the
-    # tree-sitter CLI `main` requires, and win32yank so `unnamedplus` yanks reach
-    # the Windows clipboard. (Leaner gcc alt: scoop `mingw` = niXman MinGW-w64 UCRT.)
     'gcc', 'tree-sitter', 'win32yank'
 )
 
-# Binaries in older PATH locations predate this repo's Scoop install and are not
-# repo-owned. Preserve and only report them; the bootstrap below resolves Scoop's
-# coherent current pair directly, so PATH shadows cannot select an old version.
-try { $null = Show-UnmanagedPueueShadows }
-catch { Write-Warning "Pueue shadow inspection failed (nonfatal): $_" }
-
-# Make the newly installed client immediately usable. Elevated applies install
-# Pueue 4's built-in Windows service (autostart at login); non-elevated applies
-# start detached daemon mode. profile.d/12_pueue.ps1 covers future shell starts.
-if (-not (Start-PueuedIfNeeded -InstallService)) {
+if (-not (Resolve-PueueCommand -Name pueue)) {
+    Write-Warning 'Pueue: no approved WinGet package. Ask IT for a native client and daemon pair.'
+} elseif (-not (Start-PueuedIfNeeded -InstallService)) {
     Register-Failure 'pueued:auto-start'
 }
 
 # gh-dash: GitHub PR/issue dashboard TUI (`gh dash`). It's a gh extension, not a
-# scoop package, so it needs gh to be authenticated -- this no-ops on a fresh
+# WinGet package, so it needs gh to be authenticated -- this no-ops on a fresh
 # machine until `gh auth login`. run_onchange only re-fires when this script
 # changes, so after authenticating, install by hand (`gh extension install
 # dlvhdr/gh-dash`) or force a reapply (`chezmoi state delete-bucket
@@ -417,8 +305,7 @@ if (Have gh) {
     }
 }
 
-# node/bun come from scoop above (on ~/scoop/shims, reliably on PATH). We do NOT
-# use mise here -- see the runtimes note in the core scoop list.
+# Native Node and Bun come from the core tool list.
 
 # Default Python, uv-managed. --default also creates unversioned python/python3
 # (not just python3.x) in UV_PYTHON_BIN_DIR (~/.local/bin, on PATH via 00_env
@@ -445,7 +332,7 @@ try {
 
 # PSReadLine ships with pwsh; PSFzf powers the fzf key bindings in profile.d
 # (Ctrl+t = files, Ctrl+r = fuzzy history search).
-if (-not (Get-Module -ListAvailable -Name PSFzf)) {
+if ($fzfEnabled -and (Have fzf) -and -not (Get-Module -ListAvailable -Name PSFzf)) {
     Info 'Install-Module PSFzf'
     Install-Module PSFzf -Scope CurrentUser -Force -AcceptLicense -ErrorAction SilentlyContinue
 }
@@ -456,13 +343,13 @@ if (-not (Get-Module -ListAvailable -Name AudioDeviceCmdlets)) {
 }
 
 {{ if .installExtraRuntimes -}}
-# Extra language runtimes, native via scoop (rust via rustup). node/bun/uv are
+# Extra language runtimes, native via WinGet (rust via rustup). node/bun/uv are
 # baseline; go/rust/ruby added here.
-Scoop-Install @('go', 'rustup', 'ruby')
+Install-Tools @('go', 'rustup', 'ruby')
 {{ end -}}
 
 {{ if .installMediaTools -}}
-Scoop-Install @('ffmpeg', 'imagemagick')
+Install-Tools @('ffmpeg', 'imagemagick')
 {{ end -}}
 
 {{ if .installCodingAgents -}}
@@ -483,7 +370,7 @@ Install-PiCodingAgent
 if (-not (Install-OmpBinary)) { Register-Failure 'omp' }
 # OpenCode Desktop (GUI companion to the opencode-ai CLI) plus gitleaks, which
 # `pia handoff` uses as its final local secret scan.
-Scoop-Install @('extras/opencode-desktop', 'gitleaks')
+Install-Tools @('opencode-desktop', 'gitleaks')
 
 # apprise -> Windows toast notifications for the Claude Code notify hook
 # (~/.claude/hooks/notify.ps1, wired via claude/settings-overlay.json). Its
@@ -600,7 +487,7 @@ Winget-InstallStore '9PLM9XGG6VKS'   # ChatGPT (OpenAI)
 # Nerd Fonts so starship glyphs render. Hack-NF-Mono supplies the
 # "Hack Nerd Font Mono" family the Alacritty / Windows Terminal / editor
 # configs reference; Hack-NF ("Hack Nerd Font") is the proportional companion.
-Scoop-Install @('Hack-NF', 'Hack-NF-Mono')
+Write-Warning 'Hack Nerd Font / Mono: request the font from IT if terminal glyphs are missing.'
 
 Write-Warning 'Raycast is the default launcher but shares Alt+Space with PowerToys Run -- disable PowerToys Run (PowerToys Settings > PowerToys Run > off) or rebind a hotkey. Raycast for Windows is a Store beta; if it fails to install, Flow Launcher is the fallback: winget install Flow-Launcher.Flow-Launcher.'
 {{ end -}}
@@ -643,19 +530,19 @@ if (Have uv) {
 
 {{ if .installSummarize -}}
 # summarize — multi-modal AI summarizer (YouTube / podcast / web / PDF / media).
-# No scoop or winget manifest exists, so it is an npm global. Needs Node 24+, met by
+# No WinGet manifest exists, so it is an npm global. Needs Node 24+, met by
 # the baseline `nodejs-lts`. ffmpeg + yt-dlp back the audio pipeline, tesseract backs
-# --slides-ocr; all three are in the `main` bucket added by Ensure-Scoop.
-Scoop-Install @('ffmpeg', 'yt-dlp', 'tesseract')
+# --slides-ocr; all three use exact WinGet package IDs.
+Install-Tools @('ffmpeg', 'yt-dlp', 'tesseract')
 Npm-InstallGlobal @('@steipete/summarize')
 {{ end -}}
 
 {{ if .installTunnelTools -}}
-Scoop-Install @('ngrok', 'cloudflared')
+Install-Tools @('ngrok', 'cloudflared')
 {{ end -}}
 
 {{ if .installIacTools -}}
-Scoop-Install @('terraform', 'opentofu')
+Install-Tools @('terraform', 'opentofu')
 Winget-Install 'Microsoft.AzureCLI'
 # Azure DevOps CLI (az extension -> `az devops`, `az repos`, `az pipelines`).
 # It also auto-installs on first `az devops`/`az repos` use; pre-adding here just
@@ -671,7 +558,7 @@ if (Have az) {
 {{ if .installHerdr -}}
 # Herdr-plus still builds from source on Windows, so the stack owns its Go
 # dependency even though dev-cli now uses a prebuilt release.
-Scoop-Install @('go')
+Install-Tools @('go')
 Install-Herdr
 Install-HerdrPlus
 # herdr-core (hc): the Herdr 2 runtime. Separate from the herdr TUI above (no
@@ -703,20 +590,22 @@ Set-WindowsPathPrecedence
 
 {{ if .installClink -}}
 # Clink = Bash-style line editing for cmd.exe, so starship / zoxide / fzf work in
-# the DOS prompt too (scoop main bucket). pwsh stays the default shell; this is an
+# the DOS prompt too (WinGet). pwsh stays the default shell; this is an
 # opt-in secondary target with prompt + navigation parity only. Our starship.lua
 # deploys via chezmoi (AppData/Local/clink/starship.lua). The zoxide / fzf Clink
-# bridges have no scoop/winget manifest (and zoxide has no native cmd target), so
+# bridges have no WinGet manifest (and zoxide has no native cmd target), so
 # -- like herdr -- we fetch them from upstream into the Clink profile dir at apply
 # time. Network/offline failures are collected, never fatal; starship still works.
-Scoop-Install @('clink')
+Install-Tools @('clink')
 if (Have clink) {
     clink autorun install *> $null                 # HKCU AutoRun; inject into every cmd.exe (no admin)
     $clinkDir = Join-Path $env:LOCALAPPDATA 'clink'
     New-Item -ItemType Directory -Force -Path $clinkDir | Out-Null
     $clinkPlugins = @{
         'zoxide.lua' = 'https://raw.githubusercontent.com/shunsambongi/clink-zoxide/master/zoxide.lua'
-        'fzf.lua'    = 'https://raw.githubusercontent.com/chrisant996/clink-fzf/master/fzf.lua'
+    }
+    if ($fzfEnabled) {
+        $clinkPlugins['fzf.lua'] = 'https://raw.githubusercontent.com/chrisant996/clink-fzf/master/fzf.lua'
     }
     foreach ($name in $clinkPlugins.Keys) {
         Info "clink plugin: $name"
@@ -727,16 +616,16 @@ if (Have clink) {
     # reloads the profile scripts first -- so this must run AFTER fzf.lua is
     # downloaded above, else the setting is unknown and the value is silently
     # not persisted (the *> $null swallows the "unknown setting" error).
-    clink set fzf.default_bindings true *> $null    # Ctrl-R history / Ctrl-T files / Alt-C dir
+    if ($fzfEnabled) { clink set fzf.default_bindings true *> $null }    # Ctrl-R history / Ctrl-T files / Alt-C dir
 } else { Register-Failure 'clink (autorun/plugins not configured)' }
 {{ end -}}
 
 {{ if .installTry -}}
 # try (tobi/try) — Ruby ephemeral-workspace CLI (gem try-cli). Ruby may already
 # be present via installExtraRuntimes; install it regardless so installTry is
-# self-contained (Scoop-Install no-ops if ruby is already there). The pwsh
+# self-contained (Install-Tools no-ops if ruby is already there). The pwsh
 # integration lives in profile.d/32_try.ps1 (command: `tri`).
-Scoop-Install @('ruby')
+Install-Tools @('ruby')
 if (Have gem) {
     Info 'gem install try-cli'
 {{- if and .useChineseMirror (not .managedMachine) }}

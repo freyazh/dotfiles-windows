@@ -11,14 +11,14 @@ function Get-OmpBinaryPath {
     Join-Path $env:LOCALAPPDATA 'omp\omp.exe'
 }
 
-function Add-ScoopGitBashToProcessPath {
-    $scoopRoot = if ($env:SCOOP) { $env:SCOOP } else { Join-Path $HOME 'scoop' }
-    $gitBin = Join-Path $scoopRoot 'apps\git\current\bin'
-    $bash = Join-Path $gitBin 'bash.exe'
-    if (-not (Test-Path -LiteralPath $bash -PathType Leaf)) { return }
-
-    $pathEntries = @($env:PATH -split ';' | Where-Object { $_ })
-    if ($pathEntries -notcontains $gitBin) { $env:PATH = "$gitBin;$env:PATH" }
+function Get-OmpGitBashDirectory {
+    foreach ($gitBin in @(
+        (Join-Path $env:ProgramFiles 'Git\bin')
+        (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin')
+    )) {
+        if (Test-Path -LiteralPath (Join-Path $gitBin 'bash.exe') -PathType Leaf) { return $gitBin }
+    }
+    throw 'Native Git for Windows Bash is required for the OMP installer'
 }
 
 function Get-OmpBinaryVersion {
@@ -142,6 +142,7 @@ function Invoke-OmpOfficialBinaryInstaller {
     [CmdletBinding()]
     param([string] $InstallerUri = $script:OmpInstallerUri)
 
+    $gitBin = Get-OmpGitBashDirectory
     $source = @(Invoke-RestMethod -Uri $InstallerUri -TimeoutSec 60 -ErrorAction Stop)
     if (-not $source) { throw "OMP installer returned no content: $InstallerUri" }
     $installer = [scriptblock]::Create(($source -join "`n"))
@@ -152,6 +153,9 @@ function Invoke-OmpOfficialBinaryInstaller {
     $savedInstallDirectory = $env:PI_INSTALL_DIR
     $pathSnapshot = Get-OmpUserPathSnapshot
     try {
+        # The installer records shellPath from PATH. Put native Bash first
+        # only for this invocation, even if it was already further down PATH.
+        $env:PATH = "$gitBin;$env:PATH"
         $env:PI_INSTALL_DIR = $installDirectory
         try {
             & $installer -Binary
@@ -197,10 +201,6 @@ function Install-OmpBinary {
             Copy-Item -LiteralPath $binary -Destination $backupCandidate -Force -ErrorAction Stop
             $backup = $backupCandidate
         }
-        # The upstream installer records shellPath by searching PATH. Scoop Git's
-        # bash.exe is not shimmed, so expose its real bin directory before invoking
-        # the installer. profile.d/00_env.ps1 repeats this for future sessions.
-        Add-ScoopGitBashToProcessPath
         Write-Host '==> installing OMP with the official binary installer'
         Invoke-OmpOfficialBinaryInstaller
 

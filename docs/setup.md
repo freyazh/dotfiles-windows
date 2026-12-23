@@ -10,7 +10,7 @@ its owning installation and retry. See [runtime and maintenance notes](powershel
 From a fresh Windows PowerShell (or PowerShell 7) session:
 
 ```powershell
-irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 | iex
 ```
 
 Or from **cmd.exe** — there's no native-cmd bootstrap to maintain; you hand off to
@@ -21,14 +21,14 @@ it, then run the one-liner interactively:
 powershell
 ```
 ```powershell
-irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 | iex
 ```
 
 Or download the script, read it, and run the **file** (safer — and it sidesteps
 the Defender warning below):
 
 ```bat
-powershell -Command "irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 -OutFile $env:TEMP\bootstrap.ps1"
+powershell -Command "irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 -OutFile $env:TEMP\bootstrap.ps1"
 notepad "%TEMP%\bootstrap.ps1"
 powershell -ExecutionPolicy Bypass -File "%TEMP%\bootstrap.ps1"
 ```
@@ -118,36 +118,36 @@ git restore --worktree -- `
 
 `bootstrap.ps1` does the following, idempotently:
 
-1. Sets the execution policy to `RemoteSigned` for the current user.
-2. Installs [scoop](https://scoop.sh) (user-scoped, no admin — but if the shell
-   is already elevated it auto-passes `-RunAsAdmin`, which the installer
-   otherwise refuses with *"Running the installer as administrator is disabled
-   by default"*).
-3. Installs `git`, `7zip`, PowerShell 7 (`pwsh`), `chezmoi`, and `uv` via
-   scoop. When pwsh is missing, bootstrap first refreshes Scoop/bucket metadata,
-   so the install uses the current **stable** manifest. An existing pwsh is not
-   upgraded implicitly; use `scoop update pwsh` when you intend to upgrade it.
-4. Refreshes `PATH` from the registry so the just-installed scoop shims
-   (`chezmoi`, `pwsh`, `uv`) resolve in the same session.
-5. Launches the resolved pwsh and requires `PSEdition=Core`, version 7 or newer.
-   A failed/partial PowerShell install stops here instead of failing later inside
-   chezmoi.
-6. Runs `chezmoi init --apply` (or `chezmoi update` if the source is already
-   cloned) — chezmoi runs the repo's `.ps1` scripts under pwsh itself
-   (`[interpreters.ps1]`), so it never relaunches the shell. Works from Windows
-   PowerShell 5.1 or pwsh 7.
+Bootstrap reuses native tools, requests missing Git, 7-Zip, PowerShell,
+chezmoi and uv from WinGet, verifies PowerShell 7.4+ Core and hands off to chezmoi.
+It does not change execution policy. Use only software authorized by IT.
 
-!!! warning "Behind the GFW"
-    Keep a VPN on for the bootstrap — scoop downloads git / pwsh / chezmoi / uv
-    from **GitHub releases**. The `China mirrors` option only redirects
-    pip/uv, npm, RubyGems, Go, and rustup at runtime, **not** scoop's own downloads.
+### Existing machines
+
+Use a separate checkout and a non-Scoop PowerShell. Back up the old checkout,
+profile, settings and persistent data before any installation.
+
+```powershell
+pwsh -NoProfile -File .\scripts\migrate-tools.ps1
+# After reviewing the report, in a clean PowerShell 7.4+ session:
+.\scripts\migrate-tools.ps1 -Install chezmoi,eza,zoxide -WhatIf
+```
+
+Remove `-WhatIf` only for approved packages. The default report is read-only.
+`Found` indicates PATH resolution, not permission to execute. Verify the native
+executables with `Get-Command -All` and `--version` in a new shell. Set
+`$env:DOTFILES_DISABLE_FZF = '1'` before apply if fzf is restricted. Review
+`chezmoi --source $PWD diff` before switching sources. The migration script does
+not apply dotfiles, uninstall tools, remove old data or edit persistent PATH.
+Keep the old checkout for rollback. Do not retry policy failures via mirrors.
+
 
 ## Init prompts
 
 `chezmoi init` asks a few questions once (answers are stored and never re-asked).
 `minimal` means the shell-only development baseline, **not** a tiny install: it
 still installs the core CLI/toolchain set and is estimated around 2 GB before
-Scoop download cache and temporary staging. See [Disk space](disk-space.md).
+WinGet download cache and temporary staging. See [Disk space](disk-space.md).
 
 !!! note "Private pia checkout"
     `pi-agents` is private. Before enabling coding agents, make sure Git can
@@ -171,7 +171,7 @@ Scoop download cache and temporary staging. See [Disk space](disk-space.md).
 | WSL Ubuntu bootstrap | `headless` | dotfiles install mode: `headless` (frozen from Windows) / `interactive` / `none` |
 | Utility apps | on (workstation) | CPU-Z, GPU-Z, TreeSize, VLC, Everything, ShareX, HWiNFO |
 | Gaming apps | off | Steam |
-| Extra runtimes | on (workstation) | rustup, go, and ruby via Scoop (node/bun/uv are baseline) |
+| Extra runtimes | on (workstation) | rustup, go, and ruby via WinGet (node/bun/uv are baseline) |
 | Media CLIs | off | ffmpeg, imagemagick |
 | Local LLM tools | off | Ollama, LiteLLM |
 | Tunnel tools | off | ngrok, cloudflared |
@@ -197,7 +197,6 @@ Re-run every prompt later with `chezmoi init --prompt`, or edit
 chezmoi diff            # preview pending changes
 chezmoi apply           # apply local source edits only (no pull)
 chezmoi update --init   # git pull + apply; --init re-asks any newly-added prompts (noop if none)
-just upgrade-scoop     # upgrade CLI tools
 just upgrade-winget    # upgrade GUI apps
 just upgrade-agents    # Pi/OMP/pia + npm coding agents; close running agents first
 ```

@@ -1,13 +1,13 @@
 ---
 name: dotfiles-windows
-description: Operate and navigate THIS Windows machine's chezmoi-managed dotfiles (native PowerShell 7). Use when the user asks how to apply/edit/diff dotfiles (standalone or superproject), where a config or tool lives, how the pwsh $PROFILE / copilot-proxy / scoop+winget install works, how a keybinding or helper (applaunch/sysvol/x/cas) works, or how to use chezmoi / just in this repo.
+description: Operate and navigate THIS Windows machine's chezmoi-managed dotfiles (native PowerShell 7). Use when the user asks how to apply/edit/diff dotfiles (standalone or superproject), where a config or tool lives, how the pwsh $PROFILE / copilot-proxy / WinGet install works, how a keybinding or helper (applaunch/sysvol/x/cas) works, or how to use chezmoi / just in this repo.
 ---
 
 # dotfiles-windows
 
 This machine's `$HOME` is managed by a **chezmoi** dotfiles repo targeting **native
 Windows + PowerShell 7.4+ Core** (only bootstrap supports Windows PowerShell 5.1).
-Packages install via **scoop** (CLI) + **winget** (GUI) —
+Packages install via **WinGet** (CLI and GUI) —
 there is no ansible here. Repo: <https://github.com/daviddwlee84/dotfiles-windows>.
 (macOS/Linux/WSL are handled by the separate `daviddwlee84/dotfiles` repo.)
 
@@ -57,7 +57,7 @@ has not landed, flag any temporary deployment; do not leave it as the final sour
 
 ## Packages
 - `.chezmoiscripts/run_onchange_after_10_packages.ps1.tmpl` is the **single source of
-  truth** for installs, gated by the init toggles. scoop = CLI tools, winget = GUI
+  truth** for installs, gated by the init toggles. WinGet = CLI tools and GUI
   apps, npm = AI agents, PSGallery = PSFzf/AudioDeviceCmdlets. The coding-agent
   bundle also installs Pi through the shared npm-source policy with
   `--ignore-scripts --no-bin-links`, OMP through the official `-Binary` installer, gitleaks, and
@@ -120,14 +120,14 @@ has not landed, flag any temporary deployment; do not leave it as the final sour
 
 ## What's enabled on THIS machine
 
-- **External editor** — init default `{{ get . "preferredEditor" | default "nvim" }}` (independent of `enableVimMode`); `editorcfg status/list/use/reset/doctor` manages the local override. `EDITOR`/`VISUAL` name the blocking `dotfiles-editor` launcher. Micro is baseline Scoop; code/cursor presets add `--wait`. `local.ps1` runs last; see `docs/editor.md`.
+- **External editor** — init default `{{ get . "preferredEditor" | default "nvim" }}` (independent of `enableVimMode`); `editorcfg status/list/use/reset/doctor` manages the local override. `EDITOR`/`VISUAL` name the blocking `dotfiles-editor` launcher. Micro is baseline WinGet; code/cursor presets add `--wait`. `local.ps1` runs last; see `docs/editor.md`.
 - role: **{{ .role }}**
 - Coding agents (Pi/pia/OMP included): {{ .installCodingAgents }} · Agent sounds: {{ .agentSounds }} · Agent language policy: {{ dig "agentLanguagePolicy" "none" . }} · Standalone SpecStory (also bundled with coding agents): {{ .installSpecstoryBuild }} · GUI apps: {{ .installWindowsApps }} · WSL2 (Docker backend): {{ .installWsl }} · WSL Ubuntu: {{ .installWslUbuntu }} · Utility apps: {{ .installUtilityApps }} · Gaming: {{ .installGamingApps }}
 - Extra runtimes: {{ .installExtraRuntimes }} · Media: {{ .installMediaTools }} · LLM: {{ .installLlmTools }} · summarize: {{ .installSummarize }} · Tunnel: {{ .installTunnelTools }} · IaC: {{ .installIacTools }} · OpenSSH: {{ .installSshServer }} · herdr: {{ .installHerdr }} · Clink(cmd): {{ .installClink }} · try: {{ .installTry }} · Personal tools: {{ if hasKey . "installPersonalTools" }}{{ .installPersonalTools }}{{ else }}legacy selection{{ end }} · Rime/Weasel: {{ .installInputMethod }}
 - China mirrors: {{ .useChineseMirror }} · Managed machine: {{ .managedMachine }} · Public package fallback: {{ get . "allowPublicPackageFallback" | default false }} · Backup mode: {{ .backupMode }} · Vim mode: {{ .enableVimMode }}
 
 ## just recipes
-`just --list`: `apply`/`diff`/`update`, `upgrade-scoop`/`upgrade-winget`,
+`just --list`: `apply`/`diff`/`update`, `upgrade-winget`,
 `upgrade-npm-agents`/`upgrade-omp`/`upgrade-pia`/`upgrade-agents`,
 `upgrade-dev`/`upgrade-specstory`/`upgrade-translate`/`upgrade-summarize`, `lint`/`test`,
 `docs-serve`/`docs-build`, `enable-sshd` (opt-in OpenSSH server, elevated),
@@ -151,7 +151,7 @@ has not landed, flag any temporary deployment; do not leave it as the final sour
 - Windows-only repo — no `{{ "{{" }} if eq .chezmoi.os {{ "}}" }}` branching needed.
 - Editor settings use a `run_onchange` pwsh merger (not `modify_`) on Windows.
 - **Pi / pia / OMP ownership**: Pi is the canonical
-  `@earendil-works/pi-coding-agent` npm package in Scoop Node's owned prefix,
+  `@earendil-works/pi-coding-agent` npm package in native Node's owned prefix,
   installed with `--ignore-scripts --no-bin-links` and exposed through managed
   `pi.cmd` / private `pia-pi.ps1` wrappers; only the exact deprecated
   `@mariozechner/pi-coding-agent` is migrated with rollback. OMP must resolve from
@@ -169,7 +169,7 @@ has not landed, flag any temporary deployment; do not leave it as the final sour
   installed via the hash-verified official herdr.dev installer, config at `~/.config/herdr/config.toml`,
   with its official global skill exported from the installed binary on each apply.
   The personal-tools toggle installs the latest verified Windows `dev` release (`prefix+d`)
-  and Scoop Go for herdr-plus (`prefix+y` holds six copy helpers; `prefix+p` stays interactive),
+  and native Go for herdr-plus (`prefix+y` holds six copy helpers; `prefix+p` stays interactive),
   while `prefix+Y` opens a Yazi popup and `prefix+t` opens the interactive translate TUI.
   `Alt+g` aliases the LazyGit temporary pane; scratch (`prefix+backtick`) and
   command runner (`prefix+E`) use popups on the 0.9.1+ baseline.
@@ -186,7 +186,7 @@ has not landed, flag any temporary deployment; do not leave it as the final sour
   Yazi itself uses the managed `git.yazi` plugin for file/directory status signs;
   `git-guard.yazi` keeps older pre-26.8.15 installs responsive until `just
   upgrade-yazi-plugins` upgrades the matched yazi/ya pair.
-  Runtimes are native via scoop (node/bun/go/rust/ruby) + uv for Python — no mise on Windows.
+  Runtimes are native via WinGet (node/bun/go/rust/ruby) + uv for Python — no mise on Windows.
 - **Rime input method** (opt-in `installInputMethod`): Weasel/小狼毫 via winget
   `Rime.Weasel`. Machine-scope NSIS, so applying raises UAC; and a bare silent
   install registers **简体** — `Install-Weasel` passes `--custom '/T'` for 繁體.
@@ -199,42 +199,15 @@ has not landed, flag any temporary deployment; do not leave it as the final sour
   prompt parity for **prompt + navigation only** (no pwsh funcs/aliases/modules).
   `starship.lua` is chezmoi-managed at `%LocalAppData%\clink`; the zoxide/fzf Clink
   bridges are fetched from upstream at apply. pwsh stays the default shell.
-- **`translate`** (`installPersonalTools`, on for workstation) installs from the author's
-  own scoop bucket (`scoop bucket add daviddwlee84 …` + `Scoop-Install
-  @('daviddwlee84/translate')`) — prebuilt, no version pin in this repo. It used to
-  be a version-pinned `go install` into `~\.local\bin`; a leftover
-  `~\.local\bin\translate.exe` from that era **shadows the scoop shim** (that dir
-  precedes `~\scoop\shims` on PATH), so the script deletes it once the shim exists.
-  Upgrade with `just upgrade-translate` (= `scoop update translate`).
+- `translate` requires an approved native package.
 - This skill body is shared: `dot_agents/skills/dotfiles-windows/` and
   `dot_claude/skills/dotfiles-windows/` both render `.chezmoitemplates/dotfiles-windows-skill.md`.
 
 ## Personal CLI suite
+`installPersonalTools` controls the verified dev-cli release and personal tool checks.
+Report unmapped tools; never silently download replacements. Run
+`pwsh -NoProfile -File .\scripts\migrate-tools.ps1` from a clean checkout for a read-only preview.
 
-`installPersonalTools` is authoritative when present: true installs dev-cli,
-translate, lazychezmoi, lazyclash, lazymlflow and lazypueue; false installs
-none of them, even when Herdr is enabled. Missing keys retain the historical
-Herdr/dev-cli and installTranslate selection until reinitialization. Disabling
-does not uninstall existing tools or disable already-installed completions.
-
-New workstation installs enable both personal tools and Herdr; minimal enables
-neither. Dev remains `dev-cli.exe` to avoid Microsoft's `dev`; translate and the
-five additional CLIs use the personal Scoop bucket. The suite installs no Go
-toolchain or backend service. Existing independent Pueue/Herdr configuration is
-unchanged. `just upgrade-personal-check` previews selected installed packages;
-`just upgrade-personal` updates through their verified owners and skips missing
-or unmanaged copies. `chezmoi apply` only installs missing packages.
-
-The four new Scoop CLIs support `upgrade --check` and an explicit upgrade that
-exits the app before Scoop runs in a separate helper. `handed-off` is not success;
-use `upgrade --status OPERATION` (optionally `--json`) for the final result.
-Herdr upgrades preserve its selected stable/preview channel; fresh installs
-default to stable.
-
-During an active Scoop upgrade, use the returned `status_command` (the private
-helper outside the installed package). Starting the installed executable to
-poll can make Scoop classify it as running and defer the update. Once complete,
-`<tool> upgrade --status <operation-id>` is also available. If the host disallows
 process breakaway, keep the launching terminal open until a final result.
 
 Herdr GUI / Herdr 2 (install-only; pinned + SHA-256-verified upstream installers in `scripts/herdr-installers.ps1`; see `docs/tools.md` § GUI clients and Herdr 2):

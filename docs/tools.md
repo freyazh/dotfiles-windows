@@ -1,10 +1,10 @@
 # Tools
 
 The install set lives in `.chezmoiscripts/run_onchange_after_10_packages.ps1.tmpl`
-(the single source of truth), gated by the init toggles. **scoop** handles CLI
+(the single source of truth), gated by the init toggles. **WinGet** handles CLI
 tools; **winget** handles GUI apps.
 
-## CLI tools (scoop)
+## CLI tools (WinGet)
 
 The repo also provides [`appsrc`](appsrc.md), a native PowerShell helper for
 read-only CLI provenance and duplicate-installation checks. It requires no extra package.
@@ -37,7 +37,7 @@ read-only CLI provenance and duplicate-installation checks. It requires no extra
 | win32yank | clipboard provider for Neovim |
 | gnupg | `gpg` (git commit signing, verification) |
 
-Runtimes are **native (scoop), not mise** — see [rationale](rationale.md#runtimes-scoop-natives-not-mise-on-windows).
+Runtimes are **native (WinGet), not mise** — see [rationale](rationale.md#runtimes-scoop-natives-not-mise-on-windows).
 `node` (`nodejs-lts`) and `bun` come from scoop; `go`, `rust` (rustup), `ruby`
 are added when **Extra runtimes** is enabled. A default **Python** is uv-managed:
 `uv python install --default --preview` puts `python`/`python3` in `~/.local/bin`
@@ -123,21 +123,14 @@ Enabled by **Install utility apps**:
     low-reputation binary that Windows Defender / SmartScreen flags as PUA
     (a false positive, aggravated by managed-machine PUA protection), and it's
     redundant with VSCode / Cursor / nvim. Add it yourself if you want it:
-    `winget install Notepad++.Notepad++` or `scoop install notepadplusplus`.
+    `winget install Notepad++.Notepad++`.
 
 !!! note "Managed / corporate machines"
     The **Managed machine** init toggle skips apps that org policy commonly
     blocks — **Grammarly** and **Tailscale** (its MSI fails with exit `1625`
     under policy). Leave the toggle off on a personal machine to install them.
 
-!!! note "Alacritty & Nerd Fonts (machine-wide install)"
-    scoop's `nerd-fonts` bucket registers **Hack Nerd Font Mono** *per-user*
-    (HKCU). Windows Terminal and WezTerm see per-user fonts, but **Alacritty on
-    Windows reads only the machine-wide font collection**, so it can't find the
-    font and falls back to a default. Fix (needs admin):
-    `just install-fonts-machine-wide` (runs `scoop install -g Hack-NF-Mono Hack-NF`),
-    then restart Alacritty. Diagnose the family name with
-    `[System.Drawing.FontFamily]::Families.Name | Select-String Hack`.
+Ask IT for Hack Nerd Font / Mono if glyphs are missing. No font package is installed automatically.
 
 ## AI agents
 
@@ -147,7 +140,7 @@ Enabled by **Install coding agents**:
   build; distinct from `Anthropic.Claude`, the desktop app under GUI apps).
   Upgraded with `just upgrade-winget`, not npm.
 - **OpenCode** (`opencode-ai`), **Codex** (`@openai/codex`), **Copilot CLI**
-  (`@github/copilot`) — installed globally via **npm** (provided by the scoop `node`).
+  (`@github/copilot`) — installed globally via **npm** (provided by the WinGet `node`).
   On a corporate machine, npm may use an internal pull-through mirror because
   `registry.npmjs.org` is blocked. npm honours that configured registry; Bun does
   not, so `copilot-proxy` prefers npm for its private prefix. Diagnose the mirror
@@ -155,7 +148,7 @@ Enabled by **Install coding agents**:
   symptom records are `copilot-api-connectionrefused-stale-bun-only-module`
   and `packagefeedproxy-npm-404-wrong-base-path` under `pitfalls/`.
 - **Pi** (`@earendil-works/pi-coding-agent`) — installed through the same
-  corporate-first npm policy into Scoop Node's owned persistent prefix, always
+  corporate-first npm policy into native Node's owned persistent prefix, always
   with `--ignore-scripts --no-bin-links`. A managed `pi.cmd` plus private
   `pia-pi.ps1` launcher
   resolve the package's declared `bin.pi` entrypoint directly, so unrelated npm
@@ -173,7 +166,7 @@ Enabled by **Install coding agents**:
 - **Oh My Pi (`omp`)** — installed as the official prebuilt Windows binary by
   invoking `https://omp.sh/install.ps1` with `-Binary`. The install is accepted
   only when `%LOCALAPPDATA%\omp\omp.exe` exists and returns a non-empty successful
-  `--version`. Scoop Git's real `bin` directory is placed on PATH so the upstream
+  `--version`. native Git's real `bin` directory is placed on PATH so the upstream
   installer can record its `bash.exe` for OMP shell features.
 - **`pia`** — a chezmoi external fast-forwards
   `daviddwlee84/pi-agents` into `~/.local/share/pi-agents`; its `bin` directory is
@@ -202,7 +195,7 @@ Enabled by **Install coding agents**:
   nested quoted `-File "..."` paths. Review newly generated identities once with
   Codex `/hooks`; chezmoi never writes hook trust hashes.
 - **OpenCode Desktop** — GUI companion to the `opencode-ai` CLI, via scoop
-  (`extras/opencode-desktop`).
+  (`Anomaly.OpenCode.Desktop`).
 - **claude-hud** — a statusline HUD below the Claude Code prompt. One
   `run_onchange` merger (`.chezmoiscripts/run_onchange_after_25_claude_settings.ps1.tmpl`)
   independently deep-merges `~/.claude/settings.json` and the stable
@@ -270,14 +263,14 @@ Off by default; enable the matching init prompt:
 | Toggle | Installs |
 |---|---|
 | Local LLM tools | Ollama (`Ollama.Ollama`) + LiteLLM (`uv tool install 'litellm[proxy]'`) |
-| summarize | [`summarize`](https://github.com/steipete/summarize) — YouTube / podcast / web / PDF → LLM summary, defaulting to 繁體中文 output. No scoop/winget manifest, so it is an npm global (`@steipete/summarize`, Node 24+ from the baseline `nodejs-lts`) plus scoop `ffmpeg`/`yt-dlp`/`tesseract`. `--cli claude|codex|gemini|pi` reuses an already-authenticated coding CLI instead of an API key. `~/.summarize/config.json` is a `modify_` overlay because summarize rewrites that file itself; wrappers `ytsum`/`sumq`/`suml`/`sumj` live in `profile.d/32_summarize.ps1`. Upgrade with `just upgrade-summarize`. See [summarize](summarize.md). |
-| Tunnel tools | ngrok, cloudflared (scoop) |
-| IaC tools | Terraform, OpenTofu (scoop) + Azure CLI & the `azure-devops` extension (`az devops`/`az repos`, winget) |
+| summarize | [`summarize`](https://github.com/steipete/summarize) — YouTube / podcast / web / PDF → LLM summary, defaulting to 繁體中文 output. No WinGet manifest, so it is an npm global (`@steipete/summarize`, Node 24+ from the baseline `nodejs-lts`) plus WinGet `ffmpeg`/`yt-dlp`/`tesseract`. `--cli claude|codex|gemini|pi` reuses an already-authenticated coding CLI instead of an API key. `~/.summarize/config.json` is a `modify_` overlay because summarize rewrites that file itself; wrappers `ytsum`/`sumq`/`suml`/`sumj` live in `profile.d/32_summarize.ps1`. Upgrade with `just upgrade-summarize`. See [summarize](summarize.md). |
+| Tunnel tools | ngrok, cloudflared (WinGet) |
+| IaC tools | Terraform, OpenTofu (WinGet) + Azure CLI & the `azure-devops` extension (`az devops`/`az repos`, winget) |
 | OpenSSH server | Microsoft OpenSSH Server (sshd): preserves an existing Microsoft MSI install or installs the Windows capability, verifies the service/listener/firewall, and sets a real pwsh executable as the machine-wide default shell. Needs admin; see the checklist below. |
-| herdr multiplexer | herdr, a native Windows terminal multiplexer (**stable 0.9.1+**). No scoop/winget manifest — installs via the hash-verified official herdr.dev installer; config managed at `~/.config/herdr/config.toml` (pwsh as the default shell). The independent personal-tools suite installs [`dev`](https://github.com/daviddwlee84/dev-cli) from its latest official Windows release with SHA-256 verification into `~\.local\bin`, exposed as `dev-cli` so Microsoft DevTool may keep `dev` (`prefix+d` dashboard; PowerShell completion), and herdr-plus (`prefix+y` Quick Actions / `prefix+O` Projects). Scoop Go is still installed for herdr-plus even when Extra runtimes is off. Apply installs missing dev-cli versions only; `just upgrade-dev` selects the latest release. Six low-frequency pane/workspace copy operations live under `prefix+y`; the interactive path picker stays on `prefix+p`. `prefix+alt+e` directly edits the existing non-empty `HERDR_CONFIG_PATH` target, or `~/.config/herdr/config.toml` by default, validates that exact file, and reloads the current server through its inherited socket; it never invokes chezmoi. Before opening the editor it makes a unique same-directory metadata-preserving backup. An editor or validation failure retains the rejected bytes as a restrictive `config.toml.invalid-*` sibling and atomically restores the prior valid target; a reload failure keeps the valid edited target and its backup. `$env:EDITOR` must name one blocking executable or wrapper — put arguments such as `code --wait` in the wrapper rather than the variable; when it is unset, the helper falls back to nvim, then explicitly waited Notepad. A later `chezmoi apply` can reassert the canonical `[theme]`, `[ui]`, `[terminal]`, and `[keys]` tables. Persistence is a separate manual, selective edit of `.chezmoitemplates/herdr/config.toml`; never use `chezmoi add` or `chezmoi re-add` on this `modify_` target, because those commands can replace/bypass the merger and import runtime-owned state. Every apply exports the installed Herdr binary's official skill into both agent skill roots. See [rationale](rationale.md#terminal-multiplexer-wezterm-stable-default-herdr-native-beta). |
-| Clink (cmd.exe) | [Clink](https://chrisant996.github.io/clink/) (scoop `main`) — Bash-style line editing for `cmd.exe`, so **starship** + **zoxide** + **fzf** work in the DOS prompt. Reuses the shared `starship.toml`; registers a per-user cmd AutoRun, deploys our `starship.lua`, and fetches the community `clink-zoxide` / `clink-fzf` bridges into `%LocalAppData%\clink`. pwsh stays the default — this is an opt-in secondary shell with prompt + nav parity only. See [rationale](rationale.md#powershell-7-default-cmdexe-optional-via-clink) & [Shell](shell.md#cmdexe-via-clink). |
+| herdr multiplexer | herdr, a native Windows terminal multiplexer (**stable 0.9.1+**). No WinGet manifest — installs via the hash-verified official herdr.dev installer; config managed at `~/.config/herdr/config.toml` (pwsh as the default shell). The independent personal-tools suite installs [`dev`](https://github.com/daviddwlee84/dev-cli) from its latest official Windows release with SHA-256 verification into `~\.local\bin`, exposed as `dev-cli` so Microsoft DevTool may keep `dev` (`prefix+d` dashboard; PowerShell completion), and herdr-plus (`prefix+y` Quick Actions / `prefix+O` Projects). WinGet Go is still installed for herdr-plus even when Extra runtimes is off. Apply installs missing dev-cli versions only; `just upgrade-dev` selects the latest release. Six low-frequency pane/workspace copy operations live under `prefix+y`; the interactive path picker stays on `prefix+p`. `prefix+alt+e` directly edits the existing non-empty `HERDR_CONFIG_PATH` target, or `~/.config/herdr/config.toml` by default, validates that exact file, and reloads the current server through its inherited socket; it never invokes chezmoi. Before opening the editor it makes a unique same-directory metadata-preserving backup. An editor or validation failure retains the rejected bytes as a restrictive `config.toml.invalid-*` sibling and atomically restores the prior valid target; a reload failure keeps the valid edited target and its backup. `$env:EDITOR` must name one blocking executable or wrapper — put arguments such as `code --wait` in the wrapper rather than the variable; when it is unset, the helper falls back to nvim, then explicitly waited Notepad. A later `chezmoi apply` can reassert the canonical `[theme]`, `[ui]`, `[terminal]`, and `[keys]` tables. Persistence is a separate manual, selective edit of `.chezmoitemplates/herdr/config.toml`; never use `chezmoi add` or `chezmoi re-add` on this `modify_` target, because those commands can replace/bypass the merger and import runtime-owned state. Every apply exports the installed Herdr binary's official skill into both agent skill roots. See [rationale](rationale.md#terminal-multiplexer-wezterm-stable-default-herdr-native-beta). |
+| Clink (cmd.exe) | [Clink](https://chrisant996.github.io/clink/) (WinGet) — Bash-style line editing for `cmd.exe`, so **starship** + **zoxide** + **fzf** work in the DOS prompt. Reuses the shared `starship.toml`; registers a per-user cmd AutoRun, deploys our `starship.lua`, and fetches the community `clink-zoxide` / `clink-fzf` bridges into `%LocalAppData%\clink`. pwsh stays the default — this is an opt-in secondary shell with prompt + nav parity only. See [rationale](rationale.md#powershell-7-default-cmdexe-optional-via-clink) & [Shell](shell.md#cmdexe-via-clink). |
 | try (ephemeral workspaces) | [`try`](https://github.com/tobi/try) via `gem install try-cli` (ruby installed if absent). Dated `~/src/tries/YYYY-MM-DD-name` trial dirs + a fuzzy selector; `tri <git-url>` clones into one. The pwsh command is **`tri`** (`try` is a reserved keyword — bareword `try` won't parse; `& try` works). See [Shell](shell.md#try). |
-| translate (on for workstation) | [`translate`](https://github.com/daviddwlee84/translate) — terminal translator (CLI + TUI) over copilot-proxy / Ollama / Google plus an offline CC-CEDICT + ECDICT dictionary. Installed from the author's own scoop bucket (`daviddwlee84/translate`) as a prebuilt binary — seconds, no Go toolchain. Until 2026-08 it was built from source with `go install` into `~\.local\bin`, which took minutes; a leftover copy there shadows the scoop shim and is removed automatically. Ships pwsh tab-completion and the `translate` tv channel. See [translate](translate.md). |
+| translate | Requires a separately approved native package. |
 | Rime input method | [Weasel / 小狼毫](https://github.com/rime/weasel) (`Rime.Weasel`), Rime for Windows, registered as **Traditional Chinese**. Machine-scope NSIS installer, so applying raises a **UAC prompt**. The `*.custom.yaml` under `%APPDATA%\Rime` is chezmoi-managed and the engine-level part is **shared byte-for-byte with the macOS/Linux repo** (Squirrel / ibus-rime). See [Input method](input-method.md). |
 
 ### OpenSSH server: inspect, enable, verify
@@ -299,14 +292,7 @@ just enable-sshd
 
 The helper detects a usable Microsoft OpenSSH MSI/service before considering the
 Windows capability, so it never installs a competing server merely because the
-capability reports `NotPresent`. It resolves the real Scoop
-`apps\pwsh\current\pwsh.exe` (or the PowerShell 7 MSI executable), verifies Core
-7+, and writes that path to `HKLM\SOFTWARE\OpenSSH\DefaultShell`. This registry
-value is machine-wide and affects every account that logs in through sshd. A
-machine-wide PowerShell 7 MSI is preferred when present. If only the user-scoped
-Scoop install exists, setup uses its real executable but warns that other SSH
-accounts may not have permission to traverse that user's profile; multi-account
-servers should install/verify a machine-wide PowerShell 7 first.
+capability reports `NotPresent`. Use a machine-wide native PowerShell 7 for the SSH default shell.
 `DefaultShellCommandOption` is reported but deliberately left untouched; verify
 command mode on the installed OpenSSH version instead of copying a historical
 registry value.
@@ -346,7 +332,7 @@ One shared policy is applied both at install time and in interactive shells
   provisions NuGet separately, so the dotfiles do not rewrite it.
 - **China mirrors** apply only on non-managed machines: pip/uv use Tsinghua,
   npm uses npmmirror, RubyGems uses Ruby China, Go uses goproxy.cn, and rustup
-  uses rsproxy. Scoop runtime downloads are unaffected.
+  uses rsproxy. WinGet runtime downloads are unaffected.
 - No company Go, Rust, or Ruby registry was discovered, so managed machines
   leave those ecosystems at their existing defaults.
 
@@ -375,7 +361,6 @@ Custom pickers under `%APPDATA%\television\cable\` (run `tv` to browse, or `tv <
 | `git-ops` | common git commands → Enter copies to clipboard |
 | `ports` | listening TCP ports → Ctrl+K kills the owning process |
 | `kill-process` | processes by memory → Enter/Ctrl+K kill, Ctrl+D force-kill |
-| `scoop-apps` | installed scoop apps → Enter info, Ctrl+U update, Ctrl+X uninstall |
 | `apps` | launch an app from Start Menu shortcuts |
 | `channels` | browse every tv channel by description → Enter opens the selected one |
 | `translate` | translation history → Enter copies the translation, Ctrl+Y the original, Ctrl+S speaks it (opt-in `translate`) |
@@ -386,7 +371,6 @@ Install and upgrade are separate. `chezmoi apply` only installs what's missing;
 upgrades are explicit:
 
 ```powershell
-just upgrade-scoop     # scoop update *
 just upgrade-winget    # winget upgrade --all
 just upgrade-npm-agents # Pi/OpenCode/Codex/Copilot; close them first (Windows locks executables)
 just upgrade-omp       # rerun the official -Binary installer, then verify omp.exe
@@ -394,8 +378,7 @@ just upgrade-pia       # refresh the chezmoi external checkout
 just upgrade-agents    # aggregate the three commands above
 just upgrade-dev       # verified official Windows dev-cli release (personal suite)
 just upgrade-herdr     # verified official installer + matching global skill (run outside Herdr)
-just upgrade-yazi-plugins # scoop update yazi, then ya pkg upgrade
-just upgrade-translate # scoop update translate (opt-in tool; not in `just upgrade`)
+just upgrade-yazi-plugins # winget upgrade --exact --id sxyazi.yazi, then ya pkg upgrade
 just upgrade-summarize # npm update -g @steipete/summarize (opt-in tool; not in `just upgrade`)
 ```
 
@@ -405,41 +388,9 @@ combo revision in the middle of an active session.
 
 ## Personal tools
 
-`installPersonalTools` manages dev-cli, translate, lazychezmoi, lazyclash,
-lazymlflow and lazypueue. It defaults on for workstation and off for minimal.
-An explicit false overrides the old Herdr/dev-cli and translate installation
-selectors; no existing package is uninstalled. Machines without the key retain
-the old selection until `chezmoi init --prompt` records the new choice.
-
-Dev uses the existing verified release installer and remains `dev-cli.exe`;
-translate and the four added tools use `daviddwlee84/scoop-bucket`. Apply installs
-missing packages only, preserves unmanaged copies, and creates no backend
-services. Herdr remains independent: its default is now on for workstation, off
-for minimal, with stored choices preserved. New Herdr installs use stable;
-updates and config merges preserve the installed channel.
-
-```powershell
-just upgrade-personal-check # preview selected and installed packages
-just upgrade-personal       # upgrade them through the existing owner
-```
-
-The four added Scoop tools expose `upgrade --check`. Applying an upgrade exits
-the tool and starts an independent progress helper, because Scoop skips running
-applications. A `handed-off` result records acceptance, not completion; query
-`<tool> upgrade --status <operation-id> --json` for the final installed version
-and result. Noninteractive calls require the tool's normal approval flag.
-PowerShell completion is cached from the installed executable and survives
-profile reload; shell startup never installs missing tools.
-
-During an active Scoop upgrade, use the returned `status_command` (the private
-helper outside the installed package). Starting the installed executable to
-poll can make Scoop classify it as running and defer the update. Once complete,
-`<tool> upgrade --status <operation-id>` is also available. If the host disallows
-process breakaway, keep the launching terminal open until a final result.
-
-`exp` is deferred on Windows pending its canonical storage and native runtime
-contract. Existing manual copies are preserved and excluded from this suite.
-
+The verified dev-cli release retains its own lifecycle. The other personal tools
+and Pueue have no approved WinGet mapping. They are reported rather than installed
+from an unapproved source. See `scripts/winget-tools.ps1` for the CLI catalog.
 
 ## GUI clients and Herdr 2 (Sheprd, Herdr App, herdr-core)
 

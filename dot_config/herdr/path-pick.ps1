@@ -36,7 +36,7 @@ function Show-Usage {
 
 if (-not (Test-HerdrPresent)) { exit 1 }
 if (-not (Get-Command fzf -ErrorAction SilentlyContinue)) {
-    Show-HerdrNotice 'path-pick: fzf is required (scoop install fzf)'; exit 1
+    Show-HerdrNotice 'path-pick: fzf is required (winget install --exact --id junegunn.fzf)'; exit 1
 }
 
 $argv = @($Argument | Where-Object { $null -ne $_ })

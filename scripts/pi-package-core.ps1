@@ -36,8 +36,8 @@ function Get-PiOwnedNpmContext {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $NpmContext)
 
-    $scoopRoot = if ($env:SCOOP) { $env:SCOOP } else { Join-Path $HOME 'scoop' }
-    $prefix = Join-Path $scoopRoot 'persist\nodejs-lts\bin'
+    if (-not [IO.Path]::IsPathFullyQualified($env:LOCALAPPDATA)) { throw 'LOCALAPPDATA is unavailable' }
+    $prefix = Join-Path $env:LOCALAPPDATA 'pi-npm'
     [pscustomobject]@{
         NodeExecutable = $NpmContext.NodeExecutable
         NpmCli = $NpmContext.NpmCli
@@ -52,8 +52,7 @@ function Get-PiOwnedNpmCommandPath {
     [CmdletBinding()]
     param()
 
-    $scoopRoot = if ($env:SCOOP) { $env:SCOOP } else { Join-Path $HOME 'scoop' }
-    Join-Path $scoopRoot 'apps\nodejs-lts\current\npm.cmd'
+    Get-NativeNpmCommandPath
 }
 
 function Get-PiShimPaths {

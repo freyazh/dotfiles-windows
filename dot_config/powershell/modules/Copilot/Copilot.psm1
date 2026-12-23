@@ -628,7 +628,7 @@ function script:Install-CopilotPkg {
     }
 
     if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
-        Write-Error "copilot-proxy: bun not found (scoop install bun)"; return $false
+        Write-Error "copilot-proxy: bun not found (winget install --exact --id Oven-sh.Bun)"; return $false
     }
     $spec = Get-CopilotPkg; $prefix = Get-CopilotPkgPrefix
     New-Item -ItemType Directory -Force -Path $prefix | Out-Null
@@ -1845,7 +1845,7 @@ function script:Invoke-CopilotShimStart {
     }
     if (Test-CopilotShimAlive) { return $true }
     if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
-        Write-Error "copilot-proxy: shim needs 'bun' (scoop install bun)"; return $false
+        Write-Error "copilot-proxy: shim needs 'bun' (winget install --exact --id Oven-sh.Bun)"; return $false
     }
     $script = Get-CopilotShimScript
     if (-not (Test-Path $script)) { Write-Error "copilot-proxy: shim script not found at $script"; return $false }
@@ -2081,7 +2081,7 @@ function copilot-proxy {
     param([Parameter(ValueFromRemainingArguments)] [string[]] $Argv)
 
     if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
-        Write-Error "copilot-proxy: bun not found (scoop install bun)"; return
+        Write-Error "copilot-proxy: bun not found (winget install --exact --id Oven-sh.Bun)"; return
     }
 
     $port = Get-CopilotPort; $pkg = Get-CopilotPkg
@@ -4237,7 +4237,7 @@ function semsearch {
         if (-not $Argv) { return }
         return
     }
-    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Write-Error "semsearch: uv is required (scoop install uv)"; return }
+    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Write-Error "semsearch: uv is required (winget install --exact --id astral-sh.uv)"; return }
     $src = chezmoi source-path 2>$null
     if (-not $src) { Write-Error "semsearch: could not resolve chezmoi source-path"; return }
     $script = Join-Path $src 'scripts/semsearch.py'

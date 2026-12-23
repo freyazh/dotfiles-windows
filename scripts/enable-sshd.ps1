@@ -46,12 +46,21 @@ function Join-WindowsPath {
     return $Root.TrimEnd([char[]]'\/') + '\' + $Child.TrimStart([char[]]'\/')
 }
 
-function Test-ScoopShimPath {
+function Test-OpenSshMachineFile {
     param([Parameter(Mandatory)][string]$Path)
 
-    # A custom SCOOP root need not contain a directory literally named "scoop".
-    # Scoop's pwsh shim is still always under a shims directory.
-    return $Path -match '(?i)[\\/]shims[\\/]pwsh(?:\.exe)?$'
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return $false
+        }
+        for ($dir = $item.Directory; $dir; $dir = $dir.Parent) {
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
 }
 
 function Invoke-NativeExecutable {
@@ -94,60 +103,26 @@ function Get-PwshRuntimeInfo {
         Path    = $Path
         Edition = $parts[0]
         Version = $version
-        Valid   = ($parts[0] -eq 'Core' -and $version.Major -ge 7)
+        Valid   = ($parts[0] -eq 'Core' -and $version -ge [version]'7.4')
     }
 }
 
 function Resolve-PwshExecutable {
-    $candidates = [System.Collections.Generic.List[object]]::new()
-    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-
-    # HKLM DefaultShell applies to every SSH account, so prefer the machine-wide
-    # MSI installation over a user-owned Scoop path when both are valid.
-    if ($env:ProgramFiles) {
-        $candidate = Join-WindowsPath -Root $env:ProgramFiles -Child 'PowerShell\7\pwsh.exe'
-        if ($seen.Add($candidate)) {
-            $candidates.Add([pscustomobject]@{ Path = $candidate; Source = 'MSI' })
-        }
+    # Both RunAs and HKLM DefaultShell must use the stable machine installation.
+    # Never probe a PATH candidate or inherit a caller's ProgramFiles override.
+    $root = [Environment]::GetFolderPath('ProgramFiles')
+    if (-not $root) { return $null }
+    $candidate = Join-WindowsPath -Root $root -Child 'PowerShell\7\pwsh.exe'
+    if (-not (Test-OpenSshMachineFile -Path $candidate)) { return $null }
+    $runtime = Get-PwshRuntimeInfo -Path $candidate
+    if (-not $runtime.Valid) { return $null }
+    return [pscustomobject]@{
+        Path       = $candidate
+        Source     = 'MSI'
+        Edition    = $runtime.Edition
+        Version    = $runtime.Version
+        UserScoped = $false
     }
-
-    foreach ($scoopRoot in @($env:SCOOP, $(if ($HOME) { Join-WindowsPath -Root $HOME -Child 'scoop' }))) {
-        if (-not $scoopRoot) { continue }
-        $candidate = Join-WindowsPath -Root $scoopRoot -Child 'apps\pwsh\current\pwsh.exe'
-        if ($seen.Add($candidate)) {
-            $candidates.Add([pscustomobject]@{ Path = $candidate; Source = 'Scoop' })
-        }
-    }
-
-    $pathCommand = Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $pathCommand) {
-        $pathCommand = Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-    }
-    if ($pathCommand) {
-        $candidate = if ($pathCommand.Source) { $pathCommand.Source } else { $pathCommand.Path }
-        if ($candidate -and $seen.Add($candidate)) {
-            $candidates.Add([pscustomobject]@{ Path = $candidate; Source = 'PATH' })
-        }
-    }
-
-    foreach ($candidate in $candidates) {
-        if (Test-ScoopShimPath -Path $candidate.Path) { continue }
-        if (-not (Test-Path -LiteralPath $candidate.Path -PathType Leaf)) { continue }
-        $runtime = Get-PwshRuntimeInfo -Path $candidate.Path
-        if ($runtime -and $runtime.Valid) {
-            return [pscustomobject]@{
-                Path    = $candidate.Path
-                Source     = $candidate.Source
-                Edition    = $runtime.Edition
-                Version    = $runtime.Version
-                UserScoped = ($candidate.Source -eq 'Scoop')
-            }
-        }
-    }
-
-    return $null
 }
 
 function ConvertFrom-SshdServiceCommandLine {
@@ -288,19 +263,20 @@ function Get-SshdInstallation {
     $serviceCommand = ConvertFrom-SshdServiceCommandLine -PathName $service.PathName
     $servicePath = $serviceCommand.ExecutablePath
     $knownPaths = [System.Collections.Generic.List[string]]::new()
-    if ($servicePath) { $knownPaths.Add($servicePath) }
-    if ($env:ProgramFiles) {
-        $knownPaths.Add((Join-WindowsPath -Root $env:ProgramFiles -Child 'OpenSSH\sshd.exe'))
+    $programFiles = [Environment]::GetFolderPath('ProgramFiles')
+    $system = [Environment]::GetFolderPath('System')
+    if ($programFiles) {
+        $knownPaths.Add((Join-WindowsPath -Root $programFiles -Child 'OpenSSH\sshd.exe'))
     }
-    if ($env:SystemRoot) {
-        $knownPaths.Add((Join-WindowsPath -Root $env:SystemRoot -Child 'System32\OpenSSH\sshd.exe'))
+    if ($system) {
+        $knownPaths.Add((Join-WindowsPath -Root $system -Child 'OpenSSH\sshd.exe'))
     }
 
     $existingPaths = @($knownPaths | Select-Object -Unique | Where-Object {
         Test-Path -LiteralPath $_ -PathType Leaf
     })
     $servicePathExists = [bool]($servicePath -and ($existingPaths -contains $servicePath))
-    $executableInfo = if ($servicePathExists) {
+    $executableInfo = if ($servicePathExists -and (Test-OpenSshMachineFile -Path $servicePath)) {
         Get-SshdExecutableInfo -Path $servicePath
     } else {
         $null
@@ -1247,8 +1223,8 @@ function Write-OpenSshStatus {
     param([Parameter(Mandatory)]$Status)
 
     Info "OpenSSH source: $($Status.SshdSource); capability: $($Status.CapabilityState)"
-    if ($Status.PwshUserScoped) {
-        Write-Warning 'OpenSSH DefaultShell points to a user-scoped Scoop pwsh. Other SSH accounts may not have permission to execute that path.'
+    if (-not $Status.PwshPath) {
+        Write-Warning 'OpenSSH requires the stable machine-wide PowerShell Core 7.4+ installation.'
     }
     Info "sshd config valid: $($Status.ConfigValid); service: $($Status.ServiceStatus)/$($Status.ServiceStartType); TCP 22 listener: $($Status.Tcp22Listening)"
     if (-not $Status.HasSafeActiveNetworkProfile) {
@@ -1309,10 +1285,7 @@ function Invoke-OpenSshServerSetup {
 
         $pwsh = Resolve-PwshExecutable
         if (-not $pwsh) {
-            throw 'No real PowerShell Core 7+ pwsh.exe was found (machine-wide MSI, Scoop current, then non-shim PATH were checked).'
-        }
-        if ($pwsh.UserScoped) {
-            Write-Warning 'Using user-scoped Scoop pwsh for HKLM OpenSSH DefaultShell. Other SSH accounts may not have permission to execute it.'
+            throw 'No stable machine-wide PowerShell Core 7.4+ installation was found for HKLM OpenSSH DefaultShell.'
         }
 
         $capability = Get-OpenSshCapabilityInfo
@@ -1451,7 +1424,7 @@ function Invoke-OpenSshServerEntry {
         $pwsh = Resolve-PwshExecutable
         if (-not $pwsh) {
             Write-LocalElevationRecovery
-            return New-ElevationResult -Errors @('No real PowerShell Core 7+ executable is available for elevation.')
+            return New-ElevationResult -Errors @('No stable machine-wide PowerShell Core 7.4+ executable is available for elevation.')
         }
 
         Info 'OpenSSH needs admin — requesting elevation once (approve the local UAC prompt).'

@@ -3,61 +3,54 @@
 # pueue-bootstrap.ps1 — make the pueue client usable without a manual daemon
 # terminal. Included into both the package installer and the PowerShell profile.
 
-function Resolve-PueueCommand {
-    param(
-        [Parameter(Mandatory)]
-        [ValidateSet('pueue', 'pueued')]
-        [string]$Name,
-        [switch]$ScoopOnly
-    )
+function Test-PueueExecutable {
+    param([Parameter(Mandatory)][string]$Path)
 
-    # Resolve both executables from one Scoop `current` directory before PATH.
-    # A legacy ~/bin or ~/.local/bin Pueue can otherwise shadow Scoop's shims and
-    # mix a 3.x client/daemon with the installed 4.x package.
-    $prefixes = [System.Collections.Generic.List[string]]::new()
+    $stream = $reader = $null
     try {
-        $scoop = Get-Command scoop -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandType -in @('Application', 'ExternalScript') } |
-            Select-Object -First 1
-        if ($scoop) {
-            $scoopPath = if ($scoop.Path) { $scoop.Path } elseif ($scoop.Source) { $scoop.Source } else { $scoop.Name }
-            $prefixOutput = @(& $scoopPath prefix pueue 2>$null)
-            if ($LASTEXITCODE -eq 0) {
-                $prefix = @($prefixOutput | ForEach-Object { ([string]$_).Trim().Trim('"') } |
-                    Where-Object { $_ }) | Select-Object -Last 1
-                if ($prefix) { $prefixes.Add($prefix) }
-            }
+        $file = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return $false
         }
+        for ($dir = $file.Directory; $dir; $dir = $dir.Parent) {
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        }
+        # Inspect the image without running a candidate to learn its version.
+        $stream = $file.OpenRead()
+        $reader = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+        return ($reader.PEHeaders.IsExe -and -not $reader.PEHeaders.IsDll -and -not $reader.HasMetadata)
     } catch {
-        # Direct Scoop roots below still cover a stale PATH or failed prefix call.
-        $null = $_
+        return $false
+    } finally {
+        if ($reader) { $reader.Dispose() }
+        if ($stream) { $stream.Dispose() }
     }
+}
 
-    $scoopRoots = [System.Collections.Generic.List[string]]::new()
-    if ($env:SCOOP) { $scoopRoots.Add($env:SCOOP) }
-    if ($HOME) { $scoopRoots.Add((Join-Path $HOME 'scoop')) }
-    if ($env:SCOOP_GLOBAL) { $scoopRoots.Add($env:SCOOP_GLOBAL) }
-    if ($env:ProgramData) { $scoopRoots.Add((Join-Path $env:ProgramData 'scoop')) }
-    foreach ($root in $scoopRoots) {
-        $prefix = Join-Path $root 'apps\pueue\current'
-        if ($prefix -notin $prefixes) { $prefixes.Add($prefix) }
-    }
+function Resolve-PueueCommand {
+    param([Parameter(Mandatory)][ValidateSet('pueue', 'pueued')][string]$Name)
 
-    foreach ($prefix in $prefixes) {
-        $clientCandidate = Join-Path $prefix 'pueue.exe'
-        $daemonCandidate = Join-Path $prefix 'pueued.exe'
-        if ((Test-Path -LiteralPath $clientCandidate -PathType Leaf) -and
-            (Test-Path -LiteralPath $daemonCandidate -PathType Leaf)) {
-            if ($Name -eq 'pueue') { return $clientCandidate }
-            return $daemonCandidate
+    # An elevated profile or apply must not even run a PATH client for status.
+    $programFiles = [Environment]::GetFolderPath('ProgramFiles')
+    if ($programFiles) {
+        $machine = Join-Path $programFiles 'Pueue'
+        if ((Test-PueueExecutable (Join-Path $machine 'pueue.exe')) -and
+            (Test-PueueExecutable (Join-Path $machine 'pueued.exe'))) {
+            return Join-Path $machine "$Name.exe"
         }
     }
+    if ($false -ne (Test-PueueAdministrator)) { return $null }
 
-    if ($ScoopOnly) { return $null }
-
-    $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($command) { return $command.Source }
+    # Only a complete, adjacent pair qualifies for per-user daemon mode.
+    foreach ($command in Get-Command pueue.exe -All -CommandType Application -ErrorAction SilentlyContinue) {
+        $client = $command.Source
+        if (-not [IO.Path]::IsPathFullyQualified($client) -or [IO.Path]::GetFileName($client) -ne 'pueue.exe') { continue }
+        if ($client -match '[\\/](scoop|shims|apps[\\/]pueue)[\\/]') { continue }
+        $directory = [IO.Path]::GetDirectoryName($client)
+        if ((Test-PueueExecutable $client) -and (Test-PueueExecutable (Join-Path $directory 'pueued.exe'))) {
+            return Join-Path $directory "$Name.exe"
+        }
+    }
     return $null
 }
 
@@ -68,8 +61,16 @@ function Test-PueueAdministrator {
         $principal = [Security.Principal.WindowsPrincipal]$identity
         return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     } catch {
-        return $false
+        return $null
     }
+}
+
+function Invoke-PueuedService {
+    param([string]$DaemonPath, [ValidateSet('install', 'start')][string]$Action, [switch]$Quiet)
+
+    if ($Quiet) { & $DaemonPath service $Action *> $null }
+    else { & $DaemonPath service $Action 2>&1 | Out-Host }
+    return $LASTEXITCODE
 }
 
 function Test-PueuedReady {
@@ -125,15 +126,12 @@ function Start-PueuedIfNeeded {
         [int]$ReadyTimeoutMilliseconds = 3000
     )
 
-    # Resolve both names through the Scoop-first resolver before probing either
-    # one. When Scoop's current pair exists, both paths share that directory even
-    # if an older pair appears first on PATH or could not be removed.
     $clientPath = Resolve-PueueCommand -Name pueue
-    $daemonPath = Resolve-PueueCommand -Name pueued
-    if (-not $clientPath -or -not $daemonPath) {
-        if (-not $Quiet) { Write-Warning 'pueue/pueued not found after installation' }
+    if (-not $clientPath) {
+        if (-not $Quiet) { Write-Warning 'Skipping optional Pueue: no usable native pueue.exe / pueued.exe pair.' }
         return $false
     }
+    $daemonPath = Join-Path (Split-Path -Parent $clientPath) 'pueued.exe'
 
     if (Test-PueuedReady -ClientPath $clientPath) {
         if (-not $Quiet) { Write-Host '==> pueued already running' -ForegroundColor Cyan }
@@ -145,19 +143,23 @@ function Start-PueuedIfNeeded {
             $service = Get-Service -Name pueued -ErrorAction SilentlyContinue
             if (-not $service) {
                 if (-not $Quiet) { Write-Host '==> pueued: installing built-in Windows service' -ForegroundColor Cyan }
-                if ($Quiet) { & $daemonPath service install *> $null }
-                else { & $daemonPath service install 2>&1 | Out-Host }
-                if ($LASTEXITCODE -ne 0 -and -not $Quiet) {
+                $installExitCode = Invoke-PueuedService -DaemonPath $daemonPath -Action install -Quiet:$Quiet
+                if ($installExitCode -ne 0 -and -not $Quiet) {
                     Write-Warning 'pueued service install failed; falling back to daemon mode'
                 }
                 $service = Get-Service -Name pueued -ErrorAction SilentlyContinue
             }
 
             if ($service) {
+                # Starting by service name would otherwise run a stale registration.
+                $image = [regex]::Escape($daemonPath)
+                if ($service.BinaryPathName -notmatch "^`"$image`"(?:\s|$)" -and
+                    ($daemonPath -match '\s' -or $service.BinaryPathName -notmatch "^$image(?:\s|$)")) {
+                    if (-not $Quiet) { Write-Warning 'Existing pueued service does not point to the selected daemon; leaving it unchanged.' }
+                    return $false
+                }
                 if (-not $Quiet) { Write-Host '==> pueued: starting Windows service' -ForegroundColor Cyan }
-                if ($Quiet) { & $daemonPath service start *> $null }
-                else { & $daemonPath service start 2>&1 | Out-Host }
-                $serviceStartExitCode = $LASTEXITCODE
+                $serviceStartExitCode = Invoke-PueuedService -DaemonPath $daemonPath -Action start -Quiet:$Quiet
                 if ($serviceStartExitCode -ne 0) {
                     if (-not $Quiet) { Write-Warning 'pueued service start failed; falling back to daemon mode' }
                 } elseif (Wait-PueuedReady -ClientPath $clientPath -TimeoutMilliseconds $ReadyTimeoutMilliseconds) {

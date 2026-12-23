@@ -4,17 +4,37 @@
 # are guarded so they only shadow the builtin when the tool is installed.
 
 # --- modern replacements ---
-if (Get-Command eza -ErrorAction SilentlyContinue) {
+function Test-ListingTool([string]$Name) {
+    $tool = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $tool) { return $false }
+    try {
+        $ErrorActionPreference = 'Stop'
+        & $tool.Source --version *> $null
+        return $LASTEXITCODE -eq 0
+    } catch {
+        Write-Verbose "Keeping the built-in command: $($_.Exception.Message)"
+        return $false
+    }
+}
+if (Test-ListingTool eza) {
+    Set-Variable DotfilesManagedLs -Scope Global -Value $true
     function global:ll { eza -l  --icons --git @args }
     function global:la { eza -la --icons --git @args }
     function global:lt { eza --tree --level=2 --icons @args }
     Remove-Item Alias:ls -ErrorAction SilentlyContinue
     function global:ls { eza --icons @args }
+} elseif (Get-Variable DotfilesManagedLs -Scope Global -ErrorAction SilentlyContinue) {
+    Remove-Variable DotfilesManagedLs -Scope Global
+    Set-Alias -Name ls -Value Get-ChildItem -Scope Global
 }
-if (Get-Command bat -ErrorAction SilentlyContinue) {
+if (Test-ListingTool bat) {
+    Set-Variable DotfilesManagedCat -Scope Global -Value $true
     Remove-Item Alias:cat -ErrorAction SilentlyContinue
     function global:cat { bat @args }
     if (-not $env:BAT_THEME) { $env:BAT_THEME = 'ansi' }
+} elseif (Get-Variable DotfilesManagedCat -Scope Global -ErrorAction SilentlyContinue) {
+    Remove-Variable DotfilesManagedCat -Scope Global
+    Set-Alias -Name cat -Value Get-Content -Scope Global
 }
 if (Get-Command nvim -ErrorAction SilentlyContinue) {
     Set-Alias -Name vim -Value nvim -Scope Global
@@ -69,7 +89,21 @@ function global:touch {
 # reload the current session's profile
 function global:reload { . $PROFILE }
 # jump to the chezmoi source dir
-function global:chezmoi-cd { Set-Location (chezmoi source-path) }
+function global:chezmoi-cd {
+    try {
+        $ErrorActionPreference = 'Stop'
+        $exe = Get-Command chezmoi -CommandType Application
+        $source = @(& $exe.Source source-path)
+        if ($LASTEXITCODE -or $source.Count -ne 1 -or
+            -not [IO.Path]::IsPathFullyQualified($source[0]) -or
+            -not (Test-Path -LiteralPath $source[0] -PathType Container)) {
+            throw 'chezmoi did not return a usable source directory.'
+        }
+        Set-Location -LiteralPath $source[0]
+    } catch {
+        Write-Warning "chezmoi-cd: $($_.Exception.Message)"
+    }
+}
 # chezmoi apply / update, then reload (twins of the unix `cas` / `cau`)
 # cau uses --init so newly-added prompts get asked on pull (noop if none added).
 function global:cas { chezmoi apply @args; . $PROFILE }

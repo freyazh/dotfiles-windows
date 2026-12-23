@@ -5,201 +5,100 @@
 BeforeAll {
     $RepoRoot = Join-Path $PSScriptRoot '..'
     $Bootstrap = Join-Path $RepoRoot 'scripts' 'pueue-bootstrap.ps1'
-    $PackageTemplate = Join-Path $RepoRoot '.chezmoiscripts' 'run_onchange_after_10_packages.ps1.tmpl'
-    $ProfileTemplate = Join-Path $RepoRoot 'dot_config' 'powershell' 'profile.d' '12_pueue.ps1.tmpl'
-    $SpecstoryScript = Join-Path $RepoRoot 'scripts' 'build-specstory.ps1'
-
-    # The shadow reporter intentionally lives only in the package template. Load
-    # that plain PowerShell function without executing the installer template.
-    $packageSource = Get-Content -Raw -LiteralPath $PackageTemplate
-    $tokens = $null
-    $parseErrors = $null
-    $packageAst = [System.Management.Automation.Language.Parser]::ParseInput(
-        $packageSource,
-        [ref]$tokens,
-        [ref]$parseErrors
-    )
-    $showFunctionAst = $packageAst.Find({
-        param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -eq 'Show-UnmanagedPueueShadows'
-    }, $true)
-    if (-not $showFunctionAst) { throw 'Package template is missing Show-UnmanagedPueueShadows' }
-    $ShowFunctionSource = $showFunctionAst.Extent.Text
-    . ([scriptblock]::Create($ShowFunctionSource))
+    . $Bootstrap
 }
 
-Describe 'Pueue Scoop-first command resolution' {
+Describe 'Pueue image validation' {
+    It 'rejects missing files and invalid images without running them or throwing during cleanup' {
+        Test-PueueExecutable -Path "$Bootstrap.missing" | Should -BeFalse
+        Test-PueueExecutable -Path $Bootstrap | Should -BeFalse
+    }
+}
+
+Describe 'Native Pueue pair selection' {
     BeforeEach {
-        . $Bootstrap
-        $script:ScoopPrefix = Join-Path $TestDrive 'scoop/apps/pueue/current'
-        $script:ScoopClient = Join-Path $script:ScoopPrefix 'pueue.exe'
-        $script:ScoopDaemon = Join-Path $script:ScoopPrefix 'pueued.exe'
-        New-Item -ItemType Directory -Force -Path $script:ScoopPrefix | Out-Null
-        Set-Content -LiteralPath $script:ScoopClient -Value 'current client'
-        Set-Content -LiteralPath $script:ScoopDaemon -Value 'current daemon'
-
-        function global:Invoke-FakeScoop {
-            param([string]$Action, [string]$Package)
-            if ($Action -eq 'prefix' -and $Package -eq 'pueue') {
-                $script:ScoopPrefix
-                $global:LASTEXITCODE = 0
-            } else {
-                $global:LASTEXITCODE = 1
-            }
-        }
-
+        $script:Candidates = @()
+        $script:Images = @()
         Mock Get-Command {
-            if ($Name -eq 'scoop') {
-                return [pscustomobject]@{
-                    Name        = 'scoop'
-                    Path        = 'Invoke-FakeScoop'
-                    Source      = 'Invoke-FakeScoop'
-                    CommandType = 'Application'
-                }
-            }
-            if ($Name -eq 'pueue') {
-                return [pscustomobject]@{ Source = (Join-Path $HOME 'bin/pueue.exe') }
-            }
-            if ($Name -eq 'pueued') {
-                return [pscustomobject]@{ Source = (Join-Path $HOME 'bin/pueued.exe') }
-            }
-        }
+            foreach ($path in $script:Candidates) { [pscustomobject]@{ Source = $path } }
+        } -ParameterFilter { $Name -eq 'pueue.exe' }
+        Mock Test-PueueAdministrator { $false }
+        Mock Test-PueueExecutable { $Path -in $script:Images }
+        Mock Start-Process {}
+        Mock Invoke-PueuedService {}
     }
 
-    AfterEach {
-        Remove-Item Function:\Invoke-FakeScoop -ErrorAction SilentlyContinue
+    It 'skips an absent pair quietly without probing or installing anything' {
+        Start-PueuedIfNeeded -Quiet -InstallService *>&1 | Should -BeFalse
+        Should -Invoke Start-Process -Times 0 -Exactly
+        Should -Invoke Invoke-PueuedService -Times 0 -Exactly
     }
 
-    It 'selects one Scoop current pair before shadowing PATH applications' {
-        Resolve-PueueCommand -Name pueue | Should -BeExactly $script:ScoopClient
-        Resolve-PueueCommand -Name pueued | Should -BeExactly $script:ScoopDaemon
-        (Split-Path -Parent (Resolve-PueueCommand -Name pueue)) |
-            Should -BeExactly (Split-Path -Parent (Resolve-PueueCommand -Name pueued))
-
-        Should -Invoke Get-Command -Times 0 -Exactly -ParameterFilter {
-            $Name -in @('pueue', 'pueued')
-        }
+    It 'skips split pairs and chooses both applications from one complete directory' {
+        $script:Candidates = @('C:\bin\pueue.exe', 'C:\tools\pueue.exe')
+        $script:Images = @('C:\bin\pueue.exe', 'C:\other\pueued.exe')
+        Resolve-PueueCommand -Name pueue | Should -BeNullOrEmpty
+        $script:Images += @('C:\tools\pueue.exe', 'C:\tools\pueued.exe')
+        Resolve-PueueCommand -Name pueue | Should -BeExactly 'C:\tools\pueue.exe'
+        Resolve-PueueCommand -Name pueued | Should -BeExactly 'C:\tools\pueued.exe'
     }
-}
 
-Describe 'Unmanaged Pueue shadow reporting' {
-    BeforeEach {
-        . $Bootstrap
-        $script:ScoopPrefix = Join-Path $TestDrive 'scoop/apps/pueue/current'
-        $script:ScoopClient = Join-Path $script:ScoopPrefix 'pueue.exe'
-        $script:ScoopDaemon = Join-Path $script:ScoopPrefix 'pueued.exe'
-        $script:LegacyRoots = @(
-            (Join-Path $TestDrive 'bin'),
-            (Join-Path $TestDrive '.local/bin')
+    It 'ignores shims, legacy app directories and script wrappers' {
+        $script:Candidates = @(
+            'C:\custom\shims\pueue.exe', 'C:\custom\apps\pueue\4.0\pueue.exe',
+            'C:\scoop\bin\pueue.exe', 'C:\bin\pueue.cmd'
         )
-        $script:LegacyCandidates = @(
-            foreach ($root in $script:LegacyRoots) {
-                Join-Path $root 'pueue.exe'
-                Join-Path $root 'pueued.exe'
-            }
-        )
-
-        Mock Resolve-PueueCommand {
-            if (-not $ScoopOnly) { throw 'shadow reporting must request Scoop-only paths' }
-            if ($Name -eq 'pueue') { return $script:ScoopClient }
-            return $script:ScoopDaemon
-        }
-        Mock Test-Path {
-            return $LiteralPath -in $script:LegacyCandidates
-        }
-        Mock Remove-Item {}
+        Mock Test-PueueExecutable { $Path -match '^C:\\(custom|scoop|bin)\\' }
+        Resolve-PueueCommand -Name pueue | Should -BeNullOrEmpty
     }
 
-    It 'warns about and preserves every exact known shadow without executing it' {
-        $warningRecords = @()
-        $shadows = @(Show-UnmanagedPueueShadows -LegacyRoots $script:LegacyRoots `
-            -WarningAction Continue -WarningVariable warningRecords)
-        $warningText = $warningRecords -join "`n"
-
-        $shadows | Should -HaveCount 4
-        foreach ($candidate in $script:LegacyCandidates) {
-            $shadows | Should -Contain $candidate
-            $warningText | Should -Match ([regex]::Escape($candidate))
-        }
-        $warningText | Should -Match 'Unmanaged Pueue PATH shadow\(s\) preserved'
-        $warningText | Should -Match 'coherent Scoop current pair'
-        $warningText | Should -Match ([regex]::Escape($script:ScoopPrefix))
-        Should -Invoke Test-Path -Times 4 -Exactly
-        Should -Invoke Remove-Item -Times 0 -Exactly
-
-        # Provenance boundary: the helper has no operation that could execute or
-        # mutate an unmanaged binary. Only literal-path existence is inspected.
-        $ShowFunctionSource | Should -Not -Match 'Remove-Item|Get-Command|--version'
-        $ShowFunctionSource | Should -Not -Match '(?m)^\s*&\s*\$'
+    It 'never probes a PATH shadow as administrator even during profile startup' {
+        Mock Test-PueueAdministrator { $true }
+        $script:Candidates = @('C:\Users\test\bin\pueue.exe')
+        $script:Images = @('C:\Users\test\bin\pueue.exe','C:\Users\test\bin\pueued.exe')
+        Start-PueuedIfNeeded -Quiet | Should -BeFalse
+        Start-PueuedIfNeeded -Quiet -InstallService | Should -BeFalse
+        Should -Invoke Get-Command -Times 0 -Exactly -ParameterFilter { $Name -eq 'pueue.exe' }
+        Should -Invoke Start-Process -Times 0 -Exactly
+        Should -Invoke Invoke-PueuedService -Times 0 -Exactly
     }
 
-    It 'preserves and warns when Scoop current is incomplete' {
-        Mock Resolve-PueueCommand { return $null }
-        $warningRecords = @()
-
-        $shadows = @(Show-UnmanagedPueueShadows -LegacyRoots $script:LegacyRoots `
-            -WarningAction Continue -WarningVariable warningRecords)
-
-        $shadows | Should -HaveCount 4
-        ($warningRecords -join "`n") | Should -Match 'coherent Scoop current pair is unavailable'
-        ($warningRecords -join "`n") | Should -Match 'were not executed or changed'
-        Should -Invoke Remove-Item -Times 0 -Exactly
+    It 'prefers the machine pair even when PATH has another pair' -Skip:(-not $IsWindows) {
+        $machine = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Pueue'
+        $script:Candidates = @('C:\tools\pueue.exe')
+        Mock Test-PueueExecutable { $true }
+        Resolve-PueueCommand -Name pueue | Should -BeExactly (Join-Path $machine 'pueue.exe')
+        Should -Invoke Get-Command -Times 0 -Exactly -ParameterFilter { $Name -eq 'pueue.exe' }
     }
 }
 
 Describe 'Pueue daemon bootstrap' {
     BeforeEach {
-        . $Bootstrap
         $script:ClientCalls = 0
         $script:ReadyAfter = 2
         $script:DaemonCalls = [System.Collections.Generic.List[string]]::new()
-
-        function global:Invoke-FakePueue {
-            $script:ClientCalls++
-            $global:LASTEXITCODE = if ($script:ClientCalls -ge $script:ReadyAfter) { 0 } else { 1 }
-        }
-        function global:Invoke-FakePueued {
-            $script:DaemonCalls.Add(($args -join ' '))
-            $global:LASTEXITCODE = 0
-        }
-        $script:CreatedGetServiceStub = -not [bool](Get-Command Get-Service -ErrorAction SilentlyContinue)
-        if ($script:CreatedGetServiceStub) {
-            function global:Get-Service {
-                [CmdletBinding()]
-                param([string]$Name)
-                $null = $Name
-            }
-        }
-
-        Mock Resolve-PueueCommand {
-            if ($Name -eq 'pueue') { return 'Invoke-FakePueue' }
-            return 'Invoke-FakePueued'
-        }
-        Mock Test-PueueAdministrator { return $false }
+        Mock Resolve-PueueCommand { 'C:\Program Files\Pueue\pueue.exe' }
+        Mock Test-PueueAdministrator { $false }
         Mock Test-PueuedReady {
             $script:ClientCalls++
             return ($script:ClientCalls -ge $script:ReadyAfter)
         }
         Mock Start-Process {}
         Mock Start-Sleep {}
-    }
-
-    AfterEach {
-        Remove-Item Function:\Invoke-FakePueue, Function:\Invoke-FakePueued -ErrorAction SilentlyContinue
-        if ($script:CreatedGetServiceStub) {
-            Remove-Item Function:\Get-Service -ErrorAction SilentlyContinue
+        Mock Invoke-PueuedService {
+            $script:DaemonCalls.Add("$DaemonPath service $Action")
+            return 0
         }
+        Mock Get-Service { $null }
     }
 
     It 'starts detached daemon mode without waiting on inherited stdio' {
-        Start-PueuedIfNeeded -Quiet -ReadyTimeoutMilliseconds 100 | Should -BeTrue
+        Start-PueuedIfNeeded -InstallService -Quiet -ReadyTimeoutMilliseconds 100 | Should -BeTrue
         Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter {
-            $FilePath -eq 'Invoke-FakePueued' -and
-            $ArgumentList -eq '--daemonize' -and
-            $WindowStyle -eq 'Hidden' -and
-            -not $Wait
+            $FilePath -eq 'C:\Program Files\Pueue\pueued.exe' -and
+            $ArgumentList -eq '--daemonize' -and $WindowStyle -eq 'Hidden' -and -not $Wait
         }
+        Should -Invoke Get-Service -Times 0 -Exactly
         $script:DaemonCalls | Should -HaveCount 0
     }
 
@@ -210,95 +109,87 @@ Describe 'Pueue daemon bootstrap' {
         $script:DaemonCalls | Should -HaveCount 0
     }
 
-    It 'uses the resolved pair to install and start the service despite PATH shadows' {
-        Mock Test-PueueAdministrator { return $true }
-        $script:ServiceLookups = 0
+    It 'installs and starts the matching machine service only when requested' {
+        Mock Test-PueueAdministrator { $true }
         Mock Get-Service {
-            $script:ServiceLookups++
-            if ($script:ServiceLookups -ge 2) { return [pscustomobject]@{ Name = 'pueued' } }
+            if ($script:DaemonCalls.Count) {
+                [pscustomobject]@{ BinaryPathName = '"C:\Program Files\Pueue\pueued.exe" service run' }
+            }
         }
-
         Start-PueuedIfNeeded -InstallService -Quiet -ReadyTimeoutMilliseconds 100 | Should -BeTrue
-        $script:DaemonCalls | Should -Be @('service install', 'service start')
-        Should -Invoke Resolve-PueueCommand -Times 1 -Exactly -ParameterFilter { $Name -eq 'pueue' }
-        Should -Invoke Resolve-PueueCommand -Times 1 -Exactly -ParameterFilter { $Name -eq 'pueued' }
+        $script:DaemonCalls | Should -Be @(
+            'C:\Program Files\Pueue\pueued.exe service install',
+            'C:\Program Files\Pueue\pueued.exe service start'
+        )
     }
 
-    It 'falls back immediately to the resolved daemon and verifies readiness when service install leaves no service' {
-        Mock Test-PueueAdministrator { return $true }
-        Mock Get-Service { return $null }
+    It 'leaves a mismatched existing service untouched' {
+        Mock Test-PueueAdministrator { $true }
+        Mock Get-Service { [pscustomobject]@{ BinaryPathName = 'C:\bin\pueued.exe service run' } }
+        Start-PueuedIfNeeded -InstallService -Quiet | Should -BeFalse
+        Should -Invoke Invoke-PueuedService -Times 0 -Exactly
+        Should -Invoke Start-Process -Times 0 -Exactly
+    }
 
+    It 'falls back to the resolved daemon when install leaves no service' {
+        Mock Test-PueueAdministrator { $true }
         Start-PueuedIfNeeded -InstallService -Quiet -ReadyTimeoutMilliseconds 100 | Should -BeTrue
-        $script:DaemonCalls | Should -Be @('service install')
+        $script:DaemonCalls | Should -Be @('C:\Program Files\Pueue\pueued.exe service install')
         Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter {
-            $FilePath -eq 'Invoke-FakePueued' -and $ArgumentList -eq '--daemonize'
+            $FilePath -eq 'C:\Program Files\Pueue\pueued.exe' -and $ArgumentList -eq '--daemonize'
         }
         Should -Invoke Test-PueuedReady -Times 2 -Exactly -ParameterFilter {
-            $ClientPath -eq 'Invoke-FakePueue'
+            $ClientPath -eq 'C:\Program Files\Pueue\pueue.exe'
         }
     }
 
     It 'does not race a successfully started service with a detached daemon' {
-        Mock Test-PueueAdministrator { return $true }
-        Mock Get-Service { [pscustomobject]@{ Name = 'pueued' } }
+        Mock Test-PueueAdministrator { $true }
+        Mock Get-Service { [pscustomobject]@{ BinaryPathName = '"C:\Program Files\Pueue\pueued.exe"' } }
         Mock Wait-PueuedReady { $false }
-
         Start-PueuedIfNeeded -InstallService -Quiet -ReadyTimeoutMilliseconds 100 | Should -BeFalse
-        $script:DaemonCalls | Should -Be @('service start')
+        $script:DaemonCalls | Should -Be @('C:\Program Files\Pueue\pueued.exe service start')
         Should -Invoke Start-Process -Times 0 -Exactly
     }
 }
 
-Describe 'Pueue readiness process timeout' -Skip:(-not $IsWindows) {
-    BeforeEach { . $Bootstrap }
+Describe 'Pueue readiness process timeout' {
+    BeforeEach {
+        $script:Probe = [pscustomobject]@{ ExitCode = 0; Hung = $false; Killed = $false; Disposed = $false }
+        $script:Probe | Add-Member ScriptMethod WaitForExit { return -not $this.Hung }
+        $script:Probe | Add-Member ScriptMethod Kill { $this.Killed = $args[0] }
+        $script:Probe | Add-Member ScriptMethod Dispose { $this.Disposed = $true }
+        Mock Start-Process { $script:Probe }
+    }
 
     It 'bounds a hung native status probe and terminates only the probe tree' {
-        $client = Join-Path $TestDrive 'hung-pueue.cmd'
-        "@ping -n 6 127.0.0.1 >nul`r`n@exit /b 0" | Set-Content -LiteralPath $client
-        $clock = [System.Diagnostics.Stopwatch]::StartNew()
-
-        Test-PueuedReady -ClientPath $client -TimeoutMilliseconds 100 | Should -BeFalse
-
-        $clock.ElapsedMilliseconds | Should -BeLessThan 1500
+        $script:Probe.Hung = $true
+        Test-PueuedReady -ClientPath 'C:\tools\pueue.exe' -TimeoutMilliseconds 100 | Should -BeFalse
+        $script:Probe.Killed | Should -BeTrue
+        $script:Probe.Disposed | Should -BeTrue
     }
 
     It 'accepts a native status probe that exits successfully' {
-        $client = Join-Path $TestDrive 'ready-pueue.cmd'
-        '@exit /b 0' | Set-Content -LiteralPath $client
-
-        Test-PueuedReady -ClientPath $client -TimeoutMilliseconds 500 | Should -BeTrue
+        Test-PueuedReady -ClientPath 'C:\tools\pueue.exe' | Should -BeTrue
+        $script:Probe.Killed | Should -BeFalse
+        $script:Probe.Disposed | Should -BeTrue
     }
 }
 
 Describe 'Package installer regressions' {
     BeforeAll {
-        $package = Get-Content -Raw -LiteralPath $PackageTemplate
-        $profileSource = Get-Content -Raw -LiteralPath $ProfileTemplate
-        $specstory = Get-Content -Raw -LiteralPath $SpecstoryScript
+        $script:package = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot '.chezmoiscripts' 'run_onchange_after_10_packages.ps1.tmpl')
+        $script:profileSource = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'dot_config' 'powershell' 'profile.d' '12_pueue.ps1.tmpl')
+        $script:specstory = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts' 'build-specstory.ps1')
     }
 
-    It 'reports unmanaged shadows after Scoop installation and before immediate startup' {
-        $coreStart = $package.IndexOf('# Core CLI toolset')
-        $install = $package.IndexOf('Scoop-Install @(', $coreStart)
-        $report = $package.IndexOf('$null = Show-UnmanagedPueueShadows', $install)
-        $startup = $package.IndexOf('Start-PueuedIfNeeded -InstallService', $report)
-        $betweenReportAndStartup = $package.Substring($report, $startup - $report)
-
-        $install | Should -BeGreaterThan $coreStart
-        $report | Should -BeGreaterThan $install
-        $startup | Should -BeGreaterThan $report
-        $betweenReportAndStartup | Should -Not -Match 'Register-Failure'
+    It 'does not install Pueue or remove legacy binaries' {
+        $package | Should -Not -Match 'Get-PueueBinaryInfo|Remove-LegacyPueueBinaries|Show-UnmanagedPueueShadows|(?im)winget[^\r\n]*install[^\r\n]*pueue'
+        (Get-Content -Raw -LiteralPath $Bootstrap) | Should -Not -Match 'Remove-Item|Move-Item|ScoopOnly'
     }
 
-    It 'never executes or deletes unmanaged legacy Pueue binaries' {
-        $package | Should -Not -Match 'Get-PueueBinaryInfo|Remove-LegacyPueueBinaries'
-        $ShowFunctionSource | Should -Match 'Join-Path \$HOME ''bin'''
-        $ShowFunctionSource | Should -Match 'Join-Path \$HOME ''\.local\\bin'''
-        $ShowFunctionSource | Should -Not -Match 'Remove-Item|--version'
-    }
-
-    It 'starts pueued during apply and from future PowerShell profiles' {
-        $package | Should -Match 'Start-PueuedIfNeeded -InstallService'
+    It 'shares optional startup between apply and future PowerShell profiles' {
+        $package | Should -Match '(?s)if \(-not \(Resolve-PueueCommand -Name pueue\)\) \{[^}]*Write-Warning[^}]*\} elseif \(-not \(Start-PueuedIfNeeded -InstallService'
         $profileSource | Should -Match 'Start-PueuedIfNeeded -Quiet'
         $package | Should -Match 'include "scripts/pueue-bootstrap\.ps1"'
         $profileSource | Should -Match 'include "scripts/pueue-bootstrap\.ps1"'

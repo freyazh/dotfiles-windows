@@ -75,11 +75,7 @@ jobs:
           }
           echo "$env:LOCALAPPDATA\Microsoft\WinGet\Links" >> $env:GITHUB_PATH
           if (-not $ok) {
-            Write-Host 'winget failed after retries; falling back to scoop'
-            irm get.scoop.sh -OutFile "$env:TEMP\scoop.ps1"
-            & "$env:TEMP\scoop.ps1" -RunAsAdmin
-            scoop install chezmoi
-            echo "$HOME\scoop\shims" >> $env:GITHUB_PATH
+            throw 'WinGet failed to install chezmoi after retries'
           }
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
           Install-Module Pester -Force -Scope CurrentUser -SkipPublisherCheck
@@ -187,7 +183,7 @@ jobs:
             '--promptBool','Install media CLIs (ffmpeg, imagemagick)=false',
             '--promptBool','Install local LLM tools (Ollama, LiteLLM)=false',
             # true so the render+parse step exercises the summarize package block;
-            # `chezmoi apply --exclude scripts` means npm/scoop never actually run.
+            # `chezmoi apply --exclude scripts` means npm/WinGet never actually run.
             '--promptBool','Install summarize (YouTube/web/PDF summarizer CLI)=true',
             '--promptBool','Install tunnel tools (ngrok, cloudflared)=false',
             '--promptBool','Install Infrastructure-as-Code tools (Azure CLI, Terraform, OpenTofu)=false',

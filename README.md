@@ -22,7 +22,7 @@ the PowerShell layer is written natively rather than ported from the POSIX shell
 From a fresh Windows PowerShell (or pwsh) session:
 
 ```powershell
-irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 | iex
 ```
 
 This repository intentionally contains Git symlinks (`CLAUDE.md` and shared
@@ -36,15 +36,16 @@ git config --global core.symlinks true
 If this checkout already exists, use the repair commands in the
 [setup guide](docs/setup.md#windows-git-symlinks).
 
-This installs [scoop](https://scoop.sh) (CLI tools) + [winget](https://learn.microsoft.com/windows/package-manager/)
-(GUI apps), PowerShell 7, [chezmoi](https://chezmoi.io) and [uv](https://docs.astral.sh/uv/),
-then applies the dotfiles.
+The fork uses [WinGet](https://learn.microsoft.com/windows/package-manager/) for native
+CLI and GUI packages. On existing machines, **do not bootstrap over the old checkout**.
+From the new checkout run `pwsh -NoProfile -File .\scripts\migrate-tools.ps1` to
+preview the migration without installing anything. See [setup](docs/setup.md).
 
 ## What you get
 
 - **Shell**: PowerShell 7.4+ Core with a modular `$PROFILE` (`~/.config/powershell/profile.d/*.ps1`); bootstrap alone supports Windows PowerShell 5.1. See [maintenance notes](docs/powershell-maintenance.md).
 - **Prompt**: [starship](https://starship.rs) (shared config with the macOS/Linux dotfiles).
-- **CLI tools** (scoop): git, neovim, lazygit (delta + read-only `I` branch containment/PR insights), zoxide, fzf, bat, eza, ripgrep, fd, gh, delta, jq, yazi (with guarded Git status signs), btop, mise, uv, node, bun.
+- **CLI tools** (WinGet): git, neovim, lazygit (delta + read-only `I` branch containment/PR insights), zoxide, fzf, bat, eza, ripgrep, fd, gh, delta, jq, yazi (with guarded Git status signs), btop, mise, uv, node, bun.
 - **AI agents**: Claude Code, OpenCode, Codex, GitHub Copilot CLI, Pi, Oh My Pi,
   the Git-managed `pia` combo selector, SpecStory, and Antigravity.
 - **Cross-platform Git doctor**: `git-windows-doctor` audits symlinks, EOL,
@@ -74,8 +75,7 @@ replace/bypass the merger and import runtime-owned state.
 
 ## Package manager
 
-**scoop for CLIs, winget for GUI apps.** Rationale (why not Chocolatey, why
-starship not oh-my-posh, why pwsh not cmd) lives in the docs.
+Use the exact package IDs in `scripts/winget-tools.ps1`. Unmapped tools require IT approval.
 
 ## Layout
 
@@ -117,7 +117,7 @@ sshd box), run `ssh-setup-remote <host>` — see
 ## Manual dotfiles ops
 
 **First-time install** (fresh machine — no chezmoi yet): run the
-[Quick start](#quick-start) one-liner. `bootstrap.ps1` installs scoop, git,
+[Quick start](#quick-start) one-liner. `bootstrap.ps1` installs Git,
 pwsh, chezmoi and uv, then runs `chezmoi init --apply` (asking the init prompts
 once). You only do this once per machine.
 
@@ -127,8 +127,7 @@ once). You only do this once per machine.
 chezmoi update --init   # git pull + apply; --init re-asks any newly-added prompts (noop if none)
 chezmoi diff            # preview pending changes without applying
 chezmoi apply           # apply local source edits only (no pull)
-just upgrade-scoop      # upgrade CLI tools
-just upgrade-winget     # upgrade GUI apps
+just upgrade-winget     # explicitly upgrade WinGet packages; not needed for migration
 just upgrade-agents     # Pi/OMP/pia + npm agents (close running agents first)
 just upgrade-dev        # upgrade the dev task/worktree CLI (Herdr stack)
 just upgrade-herdr      # pane-preserving Herdr update + matching agent skill

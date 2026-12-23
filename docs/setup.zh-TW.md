@@ -10,7 +10,7 @@ Windows PowerShell 5.1，並會在執行 chezmoi 前檢查解析到的 `pwsh`。
 在全新的 Windows PowerShell（或 PowerShell 7）視窗執行：
 
 ```powershell
-irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 | iex
 ```
 
 也可以從 **cmd.exe** 執行 —— 不需要維護原生 cmd 版 bootstrap，直接交棒給內建的
@@ -20,13 +20,13 @@ irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstr
 powershell
 ```
 ```powershell
-irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 | iex
 ```
 
 或把腳本下載下來、看過內容、再執行**檔案**（比較安全，也能避開下面那個 Defender 警告）：
 
 ```bat
-powershell -Command "irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 -OutFile $env:TEMP\bootstrap.ps1"
+powershell -Command "irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 -OutFile $env:TEMP\bootstrap.ps1"
 notepad "%TEMP%\bootstrap.ps1"
 powershell -ExecutionPolicy Bypass -File "%TEMP%\bootstrap.ps1"
 ```
@@ -108,31 +108,30 @@ git restore --worktree -- `
 
 `bootstrap.ps1` 會依序（且可重複執行）完成：
 
-1. 將目前使用者的 execution policy 設為 `RemoteSigned`。
-2. 安裝 [scoop](https://scoop.sh)（使用者層級、免系統管理員 —— 但若 shell 本身是
-   系統管理員身分，會自動帶上 `-RunAsAdmin`；否則安裝程式會以
-   *「Running the installer as administrator is disabled by default」* 拒絕執行）。
-3. 透過 scoop 安裝 `git`、`7zip`、PowerShell 7（`pwsh`）、`chezmoi`、`uv`。
-   若尚無 pwsh，bootstrap 會先更新 Scoop／bucket metadata，確保安裝目前的
-   **stable** manifest。既有 pwsh 不會被隱式升級；確定要升級時請執行
-   `scoop update pwsh`。
-4. 從 registry 重新載入 `PATH`，讓剛裝好的 scoop shim（`chezmoi`、`pwsh`、`uv`）
-   在同一個 session 就能被找到。
-5. 實際啟動解析到的 pwsh，並要求 `PSEdition=Core`、版本至少為 7。PowerShell
-   安裝失敗或不完整時會在這裡停止，不會拖到 chezmoi 裡才失敗。
-6. 執行 `chezmoi init --apply`（若 source 已經 clone 過則改用 `chezmoi update`）
-   —— chezmoi 會透過 `[interpreters.ps1]` 自己用 pwsh 跑 repo 的 `.ps1`，所以**不會**
-   重啟 shell。從 Windows PowerShell 5.1 或 pwsh 7 起手都可以。
+Bootstrap 沿用已安裝的原生工具，以 WinGet 補裝 Git、7-Zip、PowerShell、
+chezmoi 和 uv，確認 PowerShell 7.4+ Core 可用後交給 chezmoi。它不修改執行原則。
 
-!!! warning "在 GFW 後面"
-    bootstrap 期間請開著 VPN —— scoop 會從 **GitHub releases** 下載
-    git / pwsh / chezmoi / uv。`China mirrors` 選項只在執行期重導
-    pip/uv、npm、RubyGems、Go 與 rustup，**不涵蓋** scoop 自己的下載。
+### 舊機遷移
+
+請使用獨立的新版 checkout 和非 WinGet 安裝的 PowerShell，先備份原始碼、設定及持久資料。
+
+```powershell
+pwsh -NoProfile -File .\scripts\migrate-tools.ps1
+# After reviewing the report, in a clean PowerShell 7.4+ session:
+.\scripts\migrate-tools.ps1 -Install chezmoi,eza,zoxide -WhatIf
+```
+
+預設只列出現況；確認所選套件獲 IT 核准後，才能移除 `-WhatIf`。找到路徑不代表能執行，
+請在新終端以 `Get-Command -All` 和 `--version` 驗證。若 fzf 受限，套用前設定
+`$env:DOTFILES_DISABLE_FZF = '1'`。先以 `chezmoi --source $PWD diff` 確認差異，
+再決定是否切換來源。遷移工具不套用設定、不移除舊資料、不解除安裝，也不改永久 PATH。
+保留舊 checkout 以便還原；遇到政策封鎖請洽 IT。
+
 
 ## 初始化提問
 
 `chezmoi init` 只會問一次（答案會被記住，不再重複問）。`minimal` 指只有
-shell 的開發 baseline，**不是**極小安裝：它仍會安裝核心 CLI／toolchain，Scoop
+shell 的開發 baseline，**不是**極小安裝：它仍會安裝核心 CLI／toolchain，WinGet
 下載 cache 與暫存 staging 尚未計入前，估計約 2 GB。見[磁碟空間](disk-space.zh-TW.md)。
 
 !!! note "Private pia checkout"
@@ -156,7 +155,7 @@ shell 的開發 baseline，**不是**極小安裝：它仍會安裝核心 CLI／
 | WSL Ubuntu bootstrap | `headless` | dotfiles 安裝模式：`headless`（從 Windows 凍結）/`interactive`/`none` |
 | Utility apps | 開（workstation） | CPU-Z、GPU-Z、TreeSize、VLC、Everything、ShareX、HWiNFO |
 | Gaming apps | 關 | Steam |
-| Extra runtimes | 開（workstation） | 透過 Scoop 安裝 rustup、go、ruby（node/bun/uv 為基本內建） |
+| Extra runtimes | 開（workstation） | 透過 WinGet 安裝 rustup、go、ruby（node/bun/uv 為基本內建） |
 | Media CLIs | 關 | ffmpeg、imagemagick |
 | Local LLM tools | 關 | Ollama、LiteLLM |
 | Tunnel tools | 關 | ngrok、cloudflared |
@@ -182,7 +181,6 @@ shell 的開發 baseline，**不是**極小安裝：它仍會安裝核心 CLI／
 chezmoi diff            # 預覽即將套用的變更
 chezmoi apply           # 只套用本機 source 的改動（不 pull）
 chezmoi update --init   # git pull 後套用；--init 會補問新增的 prompt（沒新增則 noop）
-just upgrade-scoop     # 升級 CLI 工具
 just upgrade-winget    # 升級 GUI 應用程式
 just upgrade-agents    # Pi/OMP/pia + npm coding agents；請先關閉執行中的 agents
 ```

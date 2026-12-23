@@ -44,16 +44,16 @@ Describe 'Windows PATH entry normalization' {
             'C:\Users\Ada\Portable\bin'
             'C:\Users\Ada\Machine\OldBin'
             'C:\Users\Ada\Apps\Second'
-            'C:\Users\Ada\scoop\shims'
+            "$HOME\scoop\shims"
         ) -join ';'
         $managedPaths = @(
-            'C:\Users\Ada\scoop\shims'
+            "$HOME\scoop\shims"
             'C:\Users\Ada\.local\bin'
         )
         $userPath = @(
             'C:\Users\Ada\Apps\First'
             'C:\Users\Ada\Apps\Second'
-            'c:\users\ada\SCOOP\SHIMS'
+            "$HOME\SCOOP\SHIMS"
         ) -join ';'
         $machinePath = @(
             'c:\users\ada\machine\oldbin'
@@ -66,7 +66,6 @@ Describe 'Windows PATH entry normalization' {
 
         $env:PATH | Should -BeExactly (@(
             'C:\Users\Ada\Portable\bin'
-            'C:\Users\Ada\scoop\shims'
             'C:\Users\Ada\.local\bin'
             'C:\Users\Ada\Apps\First'
             'C:\Users\Ada\Apps\Second'
@@ -112,12 +111,13 @@ Describe 'profile and no-profile package integration' {
         $call | Should -BeGreaterThan $include
         $commandLookup | Should -BeGreaterThan $call
         $profilePaths | Should -BeGreaterOrEqual 0
-        $scoopShims | Should -BeGreaterThan $profilePaths
-        $localBin | Should -BeGreaterThan $scoopShims
+        $scoopShims | Should -Be -1
+        $localBin | Should -BeGreaterThan $profilePaths
+        $localBin | Should -BeLessThan $call
         $source | Should -Not -Match 'function Set-ManagedPathPrecedence'
     }
 
-    It 'normalizes a direct no-profile package run before command lookup and after Scoop writes PATH' {
+    It 'normalizes a direct no-profile package run before command lookup' {
         $source = Get-Content -Raw -LiteralPath $PackagesTemplate
         $include = $source.IndexOf('{{ include "scripts/windows-path-precedence.ps1" | replace ')
         $firstCall = $source.IndexOf('Set-WindowsPathPrecedence')
@@ -126,8 +126,6 @@ Describe 'profile and no-profile package integration' {
         $include | Should -BeGreaterOrEqual 0
         $firstCall | Should -BeGreaterThan $include
         $have | Should -BeGreaterThan $firstCall
-        $source | Should -Match '(?s)function Ensure-Scoop.*?Set-WindowsPathPrecedence.*?foreach \(\$b in'
-        $source | Should -Match '(?s)function Scoop-Install.*?scoop install @missing.*?Set-WindowsPathPrecedence'
     }
 }
 
@@ -172,6 +170,28 @@ Describe 'self-contained bootstrap PATH mirror' {
             'c:\users\ada\machine\OLDBIN'
             'C:\Users\Ada\Machine\SystemBin'
         ) -join ';')
+    }
+
+    It 'filters default and custom user/global roots from all tiers without removing sibling paths' {
+        $originalUser = $env:SCOOP
+        $originalGlobal = $env:SCOOP_GLOBAL
+        try {
+            $env:SCOOP = 'D:\My Tools\Cli\'
+            $env:SCOOP_GLOBAL = 'E:/Shared'
+            $processPath = '%USERPROFILE%\scoop\shims;"D:/My Tools/CLI/apps/git/current/cmd";D:\My Tools\Cli-old'
+            $script:BootstrapUserPath = '%SCOOP%\shims;%ProgramData%\Scoop\apps\uv\current;C:\User'
+            $script:BootstrapMachinePath = 'E:\SHARED\apps\pwsh\current;%SCOOP_GLOBAL%;E:\Shared2'
+            Set-WindowsPathPrecedence -ProcessPath $processPath -ManagedPaths @('%SCOOP_GLOBAL%\shims') `
+                -UserPath $script:BootstrapUserPath -MachinePath $script:BootstrapMachinePath
+            $env:PATH | Should -BeExactly 'D:\My Tools\Cli-old;C:\User;E:\Shared2'
+
+            $env:PATH = $processPath
+            Update-BootstrapPath
+            $env:PATH | Should -BeExactly 'D:\My Tools\Cli-old;C:\User;E:\Shared2'
+        } finally {
+            $env:SCOOP = $originalUser
+            $env:SCOOP_GLOBAL = $originalGlobal
+        }
     }
 
     It 'normalizes before bootstrap command probes and stays dependency-free for irm pipe Invoke-Expression' {

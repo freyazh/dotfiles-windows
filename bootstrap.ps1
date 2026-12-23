@@ -4,18 +4,19 @@
     Bootstrap a fresh Windows machine with these dotfiles.
 
 .DESCRIPTION
-    Installs scoop (user-scoped; auto-passes -RunAsAdmin if the shell is
-    elevated), then git + PowerShell 7 + chezmoi + uv, then runs `chezmoi init --apply` against this repo. Safe to re-run.
-    Works from Windows PowerShell 5.1 or pwsh 7 — chezmoi runs the repo's .ps1
+    Uses winget (App Installer) to install missing Git, 7-Zip, PowerShell 7,
+    chezmoi and uv without upgrading existing tools, then runs `chezmoi init
+    --apply` against this repo. Safe to re-run.
+    Works from Windows PowerShell 5.1 or pwsh 7. Chezmoi runs the repo's .ps1
     scripts via pwsh regardless (see [interpreters.ps1] in .chezmoi.toml.tmpl).
 
-    Behind the GFW: keep a VPN on for this step. scoop downloads git/pwsh/etc.
+    Behind the GFW: keep a VPN on for this step. Some packages download
     from GitHub releases, which the `useChineseMirror` option does NOT cover
     (that only redirects pip/npm/cargo/go/node at runtime).
 
 .EXAMPLE
     # From a fresh Windows PowerShell / pwsh session:
-    irm https://raw.githubusercontent.com/daviddwlee84/dotfiles-windows/main/bootstrap.ps1 | iex
+    irm https://raw.githubusercontent.com/freyazh/dotfiles-windows/main/bootstrap.ps1 | iex
 
 .EXAMPLE
     # Local testing against a checked-out copy:
@@ -27,8 +28,8 @@
 #>
 [CmdletBinding()]
 param(
-    # Remote repo (default) — chezmoi shorthand or full URL.
-    [string]$Repo = 'daviddwlee84/dotfiles-windows',
+    # Remote repo (default): chezmoi shorthand or full URL.
+    [string]$Repo = 'freyazh/dotfiles-windows',
     [string]$Branch = 'main',
     # Local source dir; when set, overrides -Repo (for testing an unpushed tree).
     [string]$Source,
@@ -89,25 +90,10 @@ function Assert-BootstrapParameters {
     }
 }
 
-function Test-Admin {
-    # $true when this session is elevated. Works on Windows PowerShell 5.1 and pwsh 7.
-    try {
-        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-        ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    } catch { $false }
-}
-
 function Resolve-BootstrapCommand {
-    param(
-        [Parameter(Mandatory)][string]$CommandName,
-        [switch]$AllowExternalScript
-    )
+    param([Parameter(Mandatory)][string]$CommandName)
 
-    $commandTypes = [System.Management.Automation.CommandTypes]::Application
-    if ($AllowExternalScript) {
-        $commandTypes = $commandTypes -bor [System.Management.Automation.CommandTypes]::ExternalScript
-    }
-    $command = Get-Command $CommandName -CommandType $commandTypes -ErrorAction SilentlyContinue |
+    $command = Get-Command $CommandName -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if (-not $command) { return $null }
     if ($command.PSObject.Properties['Path'] -and $command.Path) { return [string]$command.Path }
@@ -171,129 +157,91 @@ function Assert-UnattendedFreshState {
     }
 }
 
-function Get-ScoopRoot {
-    if ($env:SCOOP) { $env:SCOOP } else { Join-Path $env:USERPROFILE 'scoop' }
+function Resolve-BootstrapWinget {
+    $path = Resolve-BootstrapCommand winget
+    if ($path) { return $path }
+    if ($env:LOCALAPPDATA) {
+        $aliasPath = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+        if (Test-Path -LiteralPath $aliasPath -PathType Leaf) { return $aliasPath }
+    }
+    throw 'winget not found. Install or update App Installer, enable its winget.exe app execution alias, and retry.'
 }
 
-function Reset-ScoopRepos {
-    # scoop's core repo + each bucket are disposable git indexes. Hard-reset
-    # CRLF-renormalized clones before retrying a failed scoop operation.
-    $gitPath = Resolve-BootstrapCommand git
-    if (-not $gitPath) { return }
-    $root = Get-ScoopRoot
-    $repos = @()
-    $core = Join-Path $root 'apps\scoop\current'
-    if (Test-Path (Join-Path $core '.git')) { $repos += $core }
-    $bucketsDir = Join-Path $root 'buckets'
-    if (Test-Path $bucketsDir) {
-        foreach ($b in (Get-ChildItem $bucketsDir -Directory -ErrorAction SilentlyContinue)) {
-            if (Test-Path (Join-Path $b.FullName '.git')) { $repos += $b.FullName }
-        }
-    }
-    foreach ($r in $repos) {
-        Info "  reset --hard $(Split-Path $r -Leaf)"
-        & $gitPath -C $r reset --hard HEAD 2>$null
-    }
-}
+function Invoke-BootstrapWinget {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Id)
 
-function Invoke-ScoopAttempt {
-    param([string[]]$ScoopArgs)
-
-    $scoopPath = Resolve-BootstrapCommand scoop -AllowExternalScript
-    if (-not $scoopPath) { throw 'scoop command not found after installation.' }
-
+    Info "Installing $Id"
     $global:LASTEXITCODE = $null
-    & $scoopPath @ScoopArgs | Out-Host
-    if ($null -eq $LASTEXITCODE) { return $null }
-    [pscustomobject]@{ ExitCode = [int]$LASTEXITCODE }
-}
-
-function Get-ScoopAttemptExitCode {
-    param($AttemptResult)
-
-    if ($null -eq $AttemptResult -or -not $AttemptResult.PSObject.Properties['ExitCode']) {
-        throw 'scoop attempt returned no exit-code result.'
+    & $Path install --id $Id --exact --source winget --no-upgrade --silent `
+        --accept-source-agreements --accept-package-agreements --disable-interactivity | Out-Host
+    if ($null -eq $LASTEXITCODE -or $LASTEXITCODE -ne 0) {
+        throw "winget install $Id failed (exit $LASTEXITCODE)."
     }
-    $exitCode = 0
-    if (-not [int]::TryParse([string]$AttemptResult.ExitCode, [ref]$exitCode)) {
-        throw 'scoop attempt returned an invalid exit-code result.'
-    }
-    $exitCode
-}
-
-function Invoke-Scoop {
-    # A bucket pull can fail on phantom CRLF changes. Reset disposable indexes
-    # and retry once, but never report success after a failed or missing result.
-    param([Parameter(ValueFromRemainingArguments)][string[]]$ScoopArgs)
-
-    $exitCode = Get-ScoopAttemptExitCode (Invoke-ScoopAttempt -ScoopArgs $ScoopArgs)
-    if ($exitCode -eq 0) { return }
-
-    Info "scoop $($ScoopArgs -join ' ') failed (exit $exitCode) -- resetting scoop repos and retrying once"
-    Reset-ScoopRepos
-
-    $retryExitCode = Get-ScoopAttemptExitCode (Invoke-ScoopAttempt -ScoopArgs $ScoopArgs)
-    if ($retryExitCode -ne 0) {
-        throw "scoop $($ScoopArgs -join ' ') failed after retry (exit $retryExitCode)."
-    }
-}
-
-function Initialize-Scoop {
-    if (Resolve-BootstrapCommand scoop -AllowExternalScript) { return }
-
-    $installer = [scriptblock]::Create((Invoke-RestMethod get.scoop.sh))
-    if (Test-Admin) {
-        Info 'Installing scoop (elevated console: passing -RunAsAdmin)'
-        & $installer -RunAsAdmin
-    } else {
-        Info 'Installing scoop'
-        & $installer
-    }
-}
-
-function Initialize-GitForScoop {
-    # Install git first and prevent Git for Windows from rewriting scoop's LF
-    # manifests. Keep this mirror aligned with .chezmoitemplates/git/gitconfig.
-    if (-not (Resolve-BootstrapCommand git)) {
-        Info 'Installing git'
-        Invoke-Scoop install git
-    }
-
-    $gitPath = Resolve-BootstrapCommand git
-    if (-not $gitPath) { return }
-    $autocrlf = & $gitPath config --global core.autocrlf 2>$null
-    if ([string]::IsNullOrWhiteSpace($autocrlf) -or $autocrlf -eq 'true') {
-        Info "git core.autocrlf was '$autocrlf' -> setting 'input' (prevents scoop bucket CRLF churn)"
-        & $gitPath config --global core.autocrlf input
-    }
-    Reset-ScoopRepos
 }
 
 function Install-BaselineTools {
-    Info 'Installing 7zip, PowerShell 7, chezmoi, uv'
-    $pwshMissing = -not (Resolve-BootstrapCommand pwsh)
-    if ($pwshMissing) {
-        # Refresh Scoop and bucket metadata so `install pwsh` resolves the current
-        # stable manifest. This does not upgrade an already-installed pwsh.
-        Invoke-Scoop update
+    $packages = [ordered]@{
+        git = 'Git.Git'
+        '7z' = '7zip.7zip'
+        pwsh = 'Microsoft.PowerShell'
+        chezmoi = 'twpayne.chezmoi'
+        uv = 'astral-sh.uv'
     }
+    $winget = $null
+    foreach ($tool in $packages.Keys) {
+        if (Test-BaselineCommand $tool) { continue }
+        if (-not $winget) { $winget = Resolve-BootstrapWinget }
+        Invoke-BootstrapWinget -Path $winget -Id $packages[$tool]
+        Update-BootstrapPath
+        if (-not (Test-BaselineCommand $tool)) {
+            throw "$tool not found on PATH after installing $($packages[$tool]). Open a new terminal and retry bootstrap."
+        }
+    }
+}
 
-    Invoke-Scoop install 7zip
-    foreach ($tool in 'pwsh', 'chezmoi', 'uv') {
-        if (-not (Resolve-BootstrapCommand $tool)) { Invoke-Scoop install $tool }
+function Test-BaselineCommand {
+    param([Parameter(Mandatory)][string]$CommandName)
+
+    if (Resolve-BootstrapCommand $CommandName) { return $true }
+    # The 7-Zip installer does not normally put 7z.exe on PATH.
+    if ($CommandName -eq '7z') {
+        foreach ($root in $env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) {
+            if ($root -and (Test-Path -LiteralPath "$root\7-Zip\7z.exe" -PathType Leaf)) {
+                $env:PATH = Merge-BootstrapPath -PathValues @($env:PATH, "$root\7-Zip")
+                return [bool](Resolve-BootstrapCommand 7z)
+            }
+        }
     }
+    return $false
 }
 
 function ConvertTo-BootstrapPathEntries {
     param([AllowNull()][string[]]$PathValues)
 
+    # Match whole directories, including direct app bins as well as shims.
+    $roots = @(
+        "$HOME\scoop"
+        if ($env:USERPROFILE) { "$env:USERPROFILE\scoop" }
+        if ($env:ProgramData) { "$env:ProgramData\scoop" }
+        $env:SCOOP
+        $env:SCOOP_GLOBAL
+    )
+    $excluded = foreach ($root in $roots) {
+        if (-not [string]::IsNullOrWhiteSpace($root)) {
+            [Environment]::ExpandEnvironmentVariables($root).Trim().Trim('"').Replace('/', '\').TrimEnd('\') + '\'
+        }
+    }
     $seen = [System.Collections.Generic.HashSet[string]]::new(
         [System.StringComparer]::OrdinalIgnoreCase
     )
     foreach ($value in $PathValues) {
         $expandedValue = [Environment]::ExpandEnvironmentVariables([string]$value)
-        foreach ($entry in ($expandedValue -split ';')) {
+        :entries foreach ($entry in ($expandedValue -split ';')) {
             $candidate = $entry.Trim()
+            $key = $candidate.Trim('"').Replace('/', '\').TrimEnd('\') + '\'
+            foreach ($prefix in $excluded) {
+                if ($key.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue entries }
+            }
             if ($candidate -and $seen.Add($candidate)) {
                 $candidate
             }
@@ -403,7 +351,7 @@ function Get-PwshRuntime {
         throw "PowerShell candidate '$Path' returned an invalid version '$($data.Version)'."
     }
     if ($runtimeVersion -lt [version]'7.4') {
-        throw "PowerShell candidate '$Path' is version '$($data.Version)'; version 7.4 or newer is required. Upgrade the owning installation (for Scoop: scoop update pwsh), open a new terminal, then retry bootstrap."
+        throw "PowerShell candidate '$Path' is version '$($data.Version)'; version 7.4 or newer is required. Upgrade the owning installation, open a new terminal, then retry bootstrap."
     }
 
     [pscustomobject]@{
@@ -417,7 +365,7 @@ function Get-PwshRuntime {
 function Get-RequiredPwshRuntime {
     $pwshPath = Resolve-BootstrapCommand pwsh
     if (-not $pwshPath) {
-        throw 'pwsh not found on PATH after install — open a new terminal and re-run bootstrap.'
+        throw 'pwsh not found on PATH after install. Open a new terminal and re-run bootstrap.'
     }
     Get-PwshRuntime -Path $pwshPath
 }
@@ -464,7 +412,7 @@ function Get-UnattendedChezmoiArguments {
 function Invoke-ChezmoiSetup {
     param(
         [Parameter(Mandatory)][string]$ChezmoiPath,
-        [string]$Repo = 'daviddwlee84/dotfiles-windows',
+        [string]$Repo = 'freyazh/dotfiles-windows',
         [string]$Branch = 'main',
         [string]$Source,
         [ValidateSet('workstation', 'minimal')][string]$Role,
@@ -487,7 +435,7 @@ function Invoke-ChezmoiSetup {
     }
 
     if (-not $NonInteractive -and (Test-ChezmoiSourceRepo -Path $ChezmoiPath)) {
-        Info 'chezmoi update (git pull + apply — picks up new commits)'
+        Info 'chezmoi update (git pull + apply)'
         Invoke-ChezmoiCommand -Path $ChezmoiPath -ArgumentList @('update', '--init')
         return
     }
@@ -500,7 +448,7 @@ function Invoke-ChezmoiSetup {
 function Invoke-Bootstrap {
     [CmdletBinding()]
     param(
-        [string]$Repo = 'daviddwlee84/dotfiles-windows',
+        [string]$Repo = 'freyazh/dotfiles-windows',
         [string]$Branch = 'main',
         [string]$Source,
         [ValidateSet('workstation', 'minimal')]
@@ -521,25 +469,14 @@ function Invoke-Bootstrap {
     try {
         Info 'Windows dotfiles bootstrap'
 
-        if ((Get-ExecutionPolicy -Scope CurrentUser) -notin 'RemoteSigned', 'Unrestricted', 'Bypass') {
-            Info 'Setting execution policy: RemoteSigned (CurrentUser)'
-            Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
-        }
-
-        Initialize-Scoop
-        # A fresh Scoop install persists its shim path; merge it into this process
-        # before resolving the external scoop/git commands used by later stages.
-        Update-BootstrapPath
-        Initialize-GitForScoop
         Install-BaselineTools
-        Update-BootstrapPath
 
         $runtime = Get-RequiredPwshRuntime
         Ok "PowerShell $($runtime.Version) ($($runtime.PSEdition)): $($runtime.Path)"
 
         $chezmoiPath = Resolve-BootstrapCommand chezmoi
         if (-not $chezmoiPath) {
-            throw 'chezmoi not found on PATH after install — open a new terminal and re-run bootstrap.'
+            throw 'chezmoi not found on PATH after install. Open a new terminal and re-run bootstrap.'
         }
 
         Invoke-ChezmoiSetup -ChezmoiPath $chezmoiPath -Repo $Repo -Branch $Branch -Source $Source `

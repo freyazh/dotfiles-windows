@@ -27,11 +27,10 @@ $env:HERDR_CONFIG_PATH = Join-Path $env:XDG_CONFIG_HOME 'herdr/config.toml'
 
 # yazi needs the MSYS `file.exe` (bundled with Git) for MIME detection; without
 # it every entry errors "Cannot find `file` … Set it up per the Windows guide".
-# scoop doesn't shim git's usr/bin, so point YAZI_FILE_ONE at file.exe directly;
-# fall back to a system/winget Git install. First existing candidate wins.
+# Use file.exe from Git for Windows.
 if (-not $env:YAZI_FILE_ONE) {
     $fileOne = @(
-        (Join-Path $HOME 'scoop/apps/git/current/usr/bin/file.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs/Git/usr/bin/file.exe'),
         'C:\Program Files\Git\usr\bin\file.exe'
     ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if ($fileOne) { $env:YAZI_FILE_ONE = $fileOne }
@@ -43,22 +42,18 @@ if (-not $env:YAZI_FILE_ONE) {
 $env:UV_PYTHON_BIN_DIR = Join-Path $HOME '.local/bin'
 
 # Rebuild the process PATH before resolving commands. Windows normally inherits
-# Machine before User, which lets stale machine-wide tools shadow Scoop manifests
-# that persist direct app paths. Keep repo-managed profile paths in their declared
-# order, then let the shared helper append persisted User and Machine entries.
+# Preserve process-only entries before managed paths and persisted user paths.
 # Presence-gating optional paths avoids dead entries after a disabled/failed install.
 {{ if .installCodingAgents -}}
-$ScoopRoot = if ($env:SCOOP) { $env:SCOOP } else { Join-Path $HOME 'scoop' }
 $PiaRoot = Join-Path $HOME '.local\share\pi-agents'
 $PiWrapperRoot = Join-Path $HOME '.config\powershell\bin'
 $OmpRoot = Join-Path $env:LOCALAPPDATA 'omp'
-$ScoopGitBin = Join-Path $ScoopRoot 'apps\git\current\bin'
+$NativeGitBin = Join-Path $env:ProgramFiles 'Git\bin'
 $PiOwnedLauncher = Join-Path $PiWrapperRoot 'pia-pi.ps1'
 $OmpOwnedBinary = Join-Path $OmpRoot 'omp.exe'
 {{ end -}}
 $ProfilePaths = @(
-    # Keep Scoop shims above ~/.local/bin: this is the documented shell policy.
-    (Join-Path $HOME 'scoop/shims'),
+    (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
     (Join-Path $HOME '.local/bin'),
 {{ if .installCodingAgents -}}
     $(if (Test-Path -LiteralPath (Join-Path $PiaRoot 'bin\pia.cmd') -PathType Leaf) {
@@ -71,11 +66,11 @@ $ProfilePaths = @(
     $(if (Test-Path -LiteralPath $OmpOwnedBinary -PathType Leaf) {
         $OmpRoot
     }),
-    $(if (Test-Path -LiteralPath (Join-Path $ScoopGitBin 'bash.exe') -PathType Leaf) {
-        $ScoopGitBin
+    $(if (Test-Path -LiteralPath (Join-Path $NativeGitBin 'bash.exe') -PathType Leaf) {
+        $NativeGitBin
     }),
 {{ end -}}
-    # herdr has no scoop shim; its bin junction lives here (opt-in installHerdr).
+    # Herdr bin junction (opt-in installHerdr).
     (Join-Path $env:LOCALAPPDATA 'Programs\Herdr\bin')
 ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
     ForEach-Object { [System.IO.Path]::GetFullPath($_) }
